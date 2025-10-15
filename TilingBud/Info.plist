@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSAccessibilityUsageDescription</key>
+	<string>TilingBud needs Accessibility permission to read, focus, move and arrange windows.</string>
+	<key>SUFeedURL</key>
+	<string>$(TILINGBUD_UPDATE_FEED)</string>
+	<key>SUPublicEDKey</key>
+	<string>$(TILINGBUD_UPDATE_KEY)</string>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>TBTestedOn</key>
+	<string>$(TILINGBUD_TESTED_ON)</string>
+</dict>
+</plist>
