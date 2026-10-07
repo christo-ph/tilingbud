@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fast checks before every commit (seconds): macOS behavior markers, private API and live tests each have their row in
+# docs/macos-compatibility.md. Unit tests and `just analyze` are too slow for a hook and run before the
+# commit by hand. Enabled per clone with `just setup`.
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)"
+status=0
+for recipe in behaviors private-api live-tests; do
+    if ! output=$(just "$recipe" 2>&1); then
+        echo "pre-commit: just $recipe failed:"
+        echo "$output" | grep -vE '\sok$'
+        status=1
+    fi
+done
+exit $status
