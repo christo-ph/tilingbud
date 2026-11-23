@@ -1,0 +1,6 @@
+// Signs ad-hoc where the Apple Development certificate is not available (a contributor's Mac, a CI runner):
+// xcodebuild reads this file through XCODE_XCCONFIG_FILE. Unit tests need no Accessibility grant, so the
+// signature identity does not matter there; app and test bundle are both ad-hoc and pass library validation.
+CODE_SIGN_IDENTITY = -
+CODE_SIGN_STYLE = Manual
+DEVELOPMENT_TEAM =
