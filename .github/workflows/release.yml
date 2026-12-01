@@ -1,0 +1,189 @@
+name: Release
+
+# A version tag like 1.2.3, pushed by the maintainer, builds TilingBud signed with Developer ID, notarizes app and DMG
+# and publishes a GitHub release with the DMG, the zip for updates and the Sparkle appcast.
+#
+# The preflight runs without any secret and checks the tag. Only then the release job starts in the environment
+# "release-signing", which holds the secrets and waits for the maintainer's approval:
+#   DEVELOPER_ID_P12, DEVELOPER_ID_PASSWORD          the Developer ID Application certificate, base64, and its password
+#   NOTARY_KEY_P8, NOTARY_KEY_ID, NOTARY_ISSUER_ID   an App Store Connect API key for notarization
+#   SPARKLE_KEY                                      Sparkle's private EdDSA key, which signs the appcast
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  TEAM: VLDT6VS7G4
+  # The public half of SPARKLE_KEY; installed copies check every update against it
+  UPDATE_KEY: O0+DNwrgz+jIfG/HZJ9RWcUWbnUiCQqlyJ2Nz7t8b/U=
+  UPDATE_FEED: https://github.com/${{ github.repository }}/releases/latest/download/appcast.xml
+  OUT: build/release.noindex
+
+jobs:
+  preflight:
+    name: Check the tag
+    if: >-
+      github.repository == 'christo-ph/tilingbud' &&
+      github.actor == 'christo-ph' &&
+      github.triggering_actor == 'christo-ph'
+    runs-on: xcode-27
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag names a commit on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      # A release needs a full `just live` run of its version on real hardware, recorded in "Release runs"
+      - name: The version passed the live tests
+        run: |
+          tested=$(awk -v version="$GITHUB_REF_NAME" -F'|' '
+              /^## / { inside = ($0 == "## Release runs") }
+              inside && NF > 6 {
+                  for (i = 2; i <= 7; i++) { gsub(/^ +| +$/, "", $i) }
+                  if ($2 == version && $7 == "passed") { printf "%s%s, SIP %s", (n++ ? "; " : ""), $3, $4 }
+              }' docs/macos-compatibility.md)
+          test -n "$tested" || { echo "no passed full just live run of $GITHUB_REF_NAME in docs/macos-compatibility.md"; exit 1; }
+
+  release:
+    name: Sign, notarize and publish
+    needs: preflight
+    runs-on: xcode-27
+    timeout-minutes: 90
+    environment: release-signing
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag still names the commit the preflight checked
+        run: test "$(git rev-parse "$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA"
+
+      - name: Version, build number and tested builds
+        run: |
+          version=$GITHUB_REF_NAME
+          IFS=. read -r major minor patch <<< "$version"
+          # The build number follows from the version (1.2.3 is 10203), so it rises with every release (Sparkle
+          # compares it) and stays above earlier builds (up to 206)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "BUILD=$(( major * 10000 + minor * 100 + patch ))" >> "$GITHUB_ENV"
+          tested=$(awk -v version="$version" -F'|' '
+              /^## / { inside = ($0 == "## Release runs") }
+              inside && NF > 6 {
+                  for (i = 2; i <= 7; i++) { gsub(/^ +| +$/, "", $i) }
+                  if ($2 == version && $7 == "passed") { printf "%s%s, SIP %s", (n++ ? "; " : ""), $3, $4 }
+              }' docs/macos-compatibility.md)
+          echo "TESTED=$tested" >> "$GITHUB_ENV"
+
+      - name: Certificate and keys
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          SPARKLE_KEY: ${{ secrets.SPARKLE_KEY }}
+        run: |
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$DEVELOPER_ID_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$DEVELOPER_ID_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/developer-id.p12"
+          security find-identity -v -p codesigning "$keychain" | grep -q "Developer ID Application: .*($TEAM)"
+          printf '%s' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          printf '%s' "$SPARKLE_KEY" > "$RUNNER_TEMP/sparkle.key"
+
+      - name: Build
+        run: |
+          # A plain build gets the debugging entitlement get-task-allow, which notarization refuses
+          xcodebuild -scheme TilingBud -configuration Release -derivedDataPath "$OUT/derived" \
+              CODE_SIGN_IDENTITY="Developer ID Application" DEVELOPMENT_TEAM=$TEAM CODE_SIGN_STYLE=Manual \
+              OTHER_CODE_SIGN_FLAGS=--timestamp CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
+              MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" TILINGBUD_TESTED_ON="$TESTED" \
+              TILINGBUD_UPDATE_FEED="$UPDATE_FEED" TILINGBUD_UPDATE_KEY="$UPDATE_KEY" build
+
+      - name: Sign Sparkle's helpers and check the signature
+        run: |
+          app=$OUT/derived/Build/Products/Release/TilingBud.app
+          # Sparkle's helpers come ad hoc signed and Xcode signs only the framework around them, which notarization
+          # refuses: each helper with Developer ID, a timestamp and the hardened runtime, from the inside
+          # out, the Downloader keeping its entitlements; then the framework and the app again, since their seals cover them
+          sparkle=$app/Contents/Frameworks/Sparkle.framework
+          sign() { codesign --force --sign "Developer ID Application" --timestamp --options runtime "$@"; }
+          sign "$sparkle/Versions/B/XPCServices/Installer.xpc"
+          sign --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+          sign "$sparkle/Versions/B/Autoupdate"
+          sign "$sparkle/Versions/B/Updater.app"
+          sign "$sparkle"
+          sign --preserve-metadata=entitlements "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          signature=$(codesign -dv --verbose=4 "$app" 2>&1)
+          [[ $signature == *flags=*runtime* ]] || { echo "the app was not signed with the hardened runtime"; exit 1; }
+
+      - name: Notarize the app
+        run: |
+          app=$OUT/derived/Build/Products/Release/TilingBud.app
+          notary=(--key "$RUNNER_TEMP/notary.p8" --key-id "${{ secrets.NOTARY_KEY_ID }}" --issuer "${{ secrets.NOTARY_ISSUER_ID }}")
+          # The app on its own first, so a copy dragged out of the DMG carries its ticket offline too
+          ditto -c -k --keepParent "$app" "$OUT/TilingBud.zip"
+          xcrun notarytool submit "$OUT/TilingBud.zip" "${notary[@]}" --wait
+          xcrun stapler staple "$app"
+          spctl -a -vv "$app"
+
+      - name: DMG
+        run: |
+          app=$OUT/derived/Build/Products/Release/TilingBud.app
+          dmg=$OUT/TilingBud-$VERSION.dmg
+          notary=(--key "$RUNNER_TEMP/notary.p8" --key-id "${{ secrets.NOTARY_KEY_ID }}" --issuer "${{ secrets.NOTARY_ISSUER_ID }}")
+          python3 -m venv "$RUNNER_TEMP/dmg"
+          "$RUNNER_TEMP/dmg/bin/pip" install --quiet dmgbuild==2.0.0
+          # The window the DMG opens with: the app, an arrow and the Applications link on a background
+          "$RUNNER_TEMP/dmg/bin/dmgbuild" -s .github/dmg/settings.py -D app="$app" -D here="$PWD/.github/dmg" TilingBud "$dmg"
+          codesign --sign "Developer ID Application" --timestamp "$dmg"
+          xcrun notarytool submit "$dmg" "${notary[@]}" --wait
+          xcrun stapler staple "$dmg"
+          spctl -a -vv -t open --context context:primary-signature "$dmg"
+
+      - name: Update feed
+        run: |
+          app=$OUT/derived/Build/Products/Release/TilingBud.app
+          feed=$OUT/feed
+          mkdir -p "$feed"
+          # The stapled app zipped again (the zip above went to notarization before the ticket was stapled), release
+          # notes next to it, and an appcast signed with the EdDSA key; it takes the minimum macOS from the Info.plist
+          ditto -c -k --keepParent "$app" "$feed/TilingBud-$VERSION.zip"
+          { [[ -f docs/releases/$VERSION.md ]] && { cat "docs/releases/$VERSION.md"; echo; }; echo "Tested on: $TESTED"; } \
+              > "$feed/TilingBud-$VERSION.md"
+          "$OUT/derived/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast" --embed-release-notes \
+              --ed-key-file "$RUNNER_TEMP/sparkle.key" \
+              --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION/" "$feed"
+          grep -q 'sparkle:edSignature' "$feed/appcast.xml" || { echo "the appcast has no EdDSA signature"; exit 1; }
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # One release with every file at once, so the latest release never offers an appcast without its archive
+          gh release create "$VERSION" "$OUT/TilingBud-$VERSION.dmg" "$OUT/feed/TilingBud-$VERSION.zip" \
+              "$OUT/feed/appcast.xml" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "TilingBud $VERSION" --notes-file "$OUT/feed/TilingBud-$VERSION.md"
+
+      - name: Remove the certificate and keys
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/sparkle.key"

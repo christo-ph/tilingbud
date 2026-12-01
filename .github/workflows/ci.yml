@@ -1,0 +1,31 @@
+name: CI
+
+# Builds TilingBud and runs the unit tests, ad-hoc signed: no certificate and no secret is needed, so pull requests
+# from forks run the same way.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and unit tests
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        env:
+          XCODE_XCCONFIG_FILE: ci/adhoc-signing.xcconfig
+        run: >-
+          xcodebuild test -scheme TilingBud -destination 'platform=macOS' -testLanguage en
+          -only-testing:TilingBudTests
