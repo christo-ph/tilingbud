@@ -8,6 +8,7 @@ name: Release
 #   DEVELOPER_ID_P12, DEVELOPER_ID_PASSWORD          the Developer ID Application certificate, base64, and its password
 #   NOTARY_KEY_P8, NOTARY_KEY_ID, NOTARY_ISSUER_ID   an App Store Connect API key for notarization
 #   SPARKLE_KEY                                      Sparkle's private EdDSA key, which signs the appcast
+#   TAP_TOKEN                                        a fine-grained token that may write christo-ph/homebrew-tap
 on:
   push:
     tags: ["[0-9]+.[0-9]+.[0-9]+"]
@@ -181,6 +182,22 @@ jobs:
           gh release create "$VERSION" "$OUT/TilingBud-$VERSION.dmg" "$OUT/feed/TilingBud-$VERSION.zip" \
               "$OUT/feed/appcast.xml" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "TilingBud $VERSION" --notes-file "$OUT/feed/TilingBud-$VERSION.md"
+
+      - name: Homebrew cask
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+          TAP: christo-ph/homebrew-tap
+        run: |
+          # The cask in the tap names the new version and the DMG's checksum (brew install --cask christo-ph/tap/tilingbud)
+          sha=$(shasum -a 256 "$OUT/TilingBud-$VERSION.dmg" | cut -d' ' -f1)
+          current=$(gh api "repos/$TAP/contents/Casks/tilingbud.rb")
+          echo "$current" | jq -r .content | tr -d '\n' | base64 --decode \
+              | sed -E "s/^  version \".*\"/  version \"$VERSION\"/; s/^  sha256 \".*\"/  sha256 \"$sha\"/" > "$RUNNER_TEMP/tilingbud.rb"
+          grep -q "version \"$VERSION\"" "$RUNNER_TEMP/tilingbud.rb" && grep -q "sha256 \"$sha\"" "$RUNNER_TEMP/tilingbud.rb"
+          author=(-f 'author[name]=Christoph Galler' -f 'author[email]=16965068+christo-ph@users.noreply.github.com')
+          gh api -X PUT "repos/$TAP/contents/Casks/tilingbud.rb" "${author[@]}" \
+              -f message="feat: tilingbud $VERSION" -f sha="$(echo "$current" | jq -r .sha)" \
+              -f content="$(base64 < "$RUNNER_TEMP/tilingbud.rb")"
 
       - name: Remove the certificate and keys
         if: always()
