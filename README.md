@@ -38,6 +38,12 @@ Coming from another tool? See the guides for [yabai](https://tilingbud.com/switc
 Download the DMG from [tilingbud.com/download](https://tilingbud.com/download/), open it and drag TilingBud into
 Applications. Releases are signed and notarized and update themselves.
 
+With Homebrew, which also installs the `tilingbud` command:
+
+```sh
+brew install --cask christo-ph/tap/tilingbud
+```
+
 On first launch TilingBud asks for Accessibility (System Settings › Privacy & Security › Accessibility). Screen
 Recording is optional and only adds the titles of other apps' windows. The `tilingbud` command is installed from the
 app (Settings › Command Line). Step by step: [Install](https://tilingbud.com/getting-started/install/) and
@@ -97,7 +103,8 @@ Scripts that sign read the team from `TILINGBUD_TEAM`.
 
 Bug reports, macOS findings and pull requests are welcome.
 
-- Report a bug with the output of `tilingbud doctor`: it names your macOS build and which features are available.
+- Report a bug with the [bug report form](https://github.com/christo-ph/tilingbud/issues/new?template=bug_report.yml): it asks for the output of `tilingbud doctor`, which names your
+  macOS build and which features work.
 - A finding about macOS (what works, what does not, on which build) goes into
   [docs/macos-compatibility.md](docs/macos-compatibility.md).
 - Run `just setup` once after cloning: the pre-commit hook checks that record.

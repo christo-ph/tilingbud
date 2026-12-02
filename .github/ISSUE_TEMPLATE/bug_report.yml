@@ -1,0 +1,38 @@
+name: Bug report
+description: Something in TilingBud does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what TilingBud did, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open two Safari windows on space 2
+        2. Press ⌥L
+        3. …
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `tilingbud doctor`
+      description: >-
+        Run `tilingbud doctor` in Terminal and paste the whole report (install the command with "Install Command Line
+        Tool…" in TilingBud's menu). It names your macOS build and which features work. Read it before you post it:
+        it names apps, never window titles.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines (optional)
+      description: >-
+        Right after the problem: `/usr/bin/log show --last 5m --info --predicate 'process == "TilingBud"'`.
+        Window titles, paths and typed text show as `<private>`.
+      render: text

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting
+    url: https://tilingbud.com/help/troubleshooting/
+    about: Answers for permissions, arranging, space switches, shortcuts and the configuration file
