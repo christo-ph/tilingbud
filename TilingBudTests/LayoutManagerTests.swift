@@ -1963,6 +1963,20 @@ final class LayoutManagerTests: XCTestCase {
         XCTAssertEqual(placer.frames[2], neighbor, "the neighbor does not take the room of a resize nobody made")
     }
 
+    func testAPressWhileAMovedWindowIsStillExpectedOnTheSpaceItLeftDoesNotCrash() async {
+        // A regression: `tilingbud window --space 1 --follow` crashed the app (2026-12-05, `just live CLI`). The drag
+        // of the move pressed the mouse while the window was still expected on the space it left and already on the
+        // one it went to; the sizes at the press were collected with unique keys and trapped on the duplicate
+        let manager = makeManager(managed: [1, 2])
+        await run(manager, [window(1, x: 0, focus: true), window(2, x: 400)])
+        await run(manager, [window(1, space: 2, x: 0, focus: true), window(3, space: 2, x: 400), window(2, x: 400)],
+                  spaces: [space(1, visible: false), space(2)])
+        manager.mousePressed { [placer] in placer.frames[$0] }
+        manager.mouseReleased(currentFrame: { [placer] in placer.frames[$0] })
+        await manager.waitUntilIdle()
+        XCTAssertNotNil(placer.frames[1])
+    }
+
     func testTheEchoOfTheOwnPlacementIsIgnored() async {
         let manager = makeManager()
         manager.reshapeQuiet = .milliseconds(20)

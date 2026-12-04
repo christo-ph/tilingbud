@@ -1518,7 +1518,8 @@ final class LayoutManager: ObservableObject {
     ///     before the snapshot knows that the press focused the window
     /// The mouse button went down: the arranged windows' sizes now, for the release to tell a drag from a click
     func mousePressed(currentFrame: (Int) -> CGRect?) {
-        sizesAtPress = Dictionary(uniqueKeysWithValues: layouts.values.flatMap(\.expected.keys).compactMap { id in
+        // A window just moved to another space can still be expected on the one it left: each window once
+        sizesAtPress = Dictionary(uniqueKeysWithValues: Set(layouts.values.flatMap(\.expected.keys)).compactMap { id in
             currentFrame(id).map { (id, $0.size) }
         })
     }
