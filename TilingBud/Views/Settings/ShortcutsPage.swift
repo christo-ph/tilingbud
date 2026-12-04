@@ -257,25 +257,30 @@ struct ShortcutsPage: View {
         controller.resume()
     }
 
-    /// One warning per program that sees key presses before TilingBud
+    /// One row per program that sees key presses before TilingBud: a warning for skhd, whose bindings are checked, a
+    /// note for the others, whose keys TilingBud cannot see
     @ViewBuilder
     private var interceptorSection: some View {
         if !interception.interceptors.isEmpty {
             Section {
                 ForEach(interception.interceptors, id: \.pid) { interceptor in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(interceptor.name) sees key presses before TilingBud and can keep shortcuts from working. Remove the same keys there or quit it.")
-                            .foregroundColor(.orange)
-                        if ShortcutInterception.isSkhd(interceptor) {
+                    if ShortcutInterception.isSkhd(interceptor) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(interceptor.name) sees key presses before TilingBud and can keep shortcuts from working. Remove the same keys there or quit it.")
+                                .foregroundColor(.orange)
                             Text(verbatim: skhdDetail)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
+                    } else {
+                        Text("\(interceptor.name) sees key presses before TilingBud. Give it other keys than your TilingBud shortcuts.")
+                            .foregroundColor(.secondary)
                     }
                 }
             } header: {
                 Text("Apps Reading the Keyboard First")
             }
+            .settingsAnchor(.keyboardReaders)
         }
     }
 
@@ -284,7 +289,7 @@ struct ShortcutsPage: View {
         if interception.skhdUnreadable {
             return String(localized: "Its bindings could not be checked: the configuration file was not found or could not be read.")
         }
-        let taken = configuration.config.shortcuts.filter { interception.skhdBinding(taking: $0.combo) != nil }.count
+        let taken = interception.skhdTakenCount(of: configuration.config.shortcuts)
         return String(localized: "\(interception.skhdFileName) takes \(taken) of these shortcuts; they are marked ⛔ below.")
     }
 
@@ -295,7 +300,7 @@ struct ShortcutsPage: View {
     ///   - explanation: A space's name or a command's text, shown as it is
     private func shortcutRow(_ action: Command, commands: Set<Command>, title: Text, explanation: String?) -> some View {
         let combos = configuration.config.shortcuts.filter { $0.command.map(commands.contains) == true }.map(\.combo)
-        let statuses = combos.map { ShortcutStatus.of($0, systemShortcuts: systemShortcuts, failed: controller.failedCombos, interception: interception) }
+        let statuses = combos.map { ShortcutStatus.of($0, systemShortcuts: systemShortcuts, failed: controller.failedCombos, interception: interception, swallowed: controller.swallowedCombos) }
         let note = statuses.compactMap(Self.note).first
         return SettingRow(title: title, detail: [explanation, note].compactMap { $0 }.joined(separator: " · ").nilIfEmpty.map { Text(verbatim: $0) }) {
             if let symbol = statuses.compactMap(Self.symbol).first {
@@ -327,6 +332,8 @@ struct ShortcutsPage: View {
         case .sharedWithMacOS(let name): return String(localized: "macOS uses the same keys: \(name)")
         case .notActive: return String(localized: "Not active: macOS or another app holds these keys")
         case .takenBy(let program, let file, let line): return String(localized: "\(program) takes these keys: \(file) line \(line)")
+        case .notArriving(macOS: let name?): return String(localized: "macOS takes these keys: \(name)")
+        case .notArriving(macOS: nil): return String(localized: "Another app takes these keys")
         }
     }
 
@@ -334,7 +341,7 @@ struct ShortcutsPage: View {
         switch status {
         case .active: return nil
         case .sharedWithMacOS: return "⚠"
-        case .notActive, .takenBy: return "⛔"
+        case .notActive, .takenBy, .notArriving: return "⛔"
         }
     }
 

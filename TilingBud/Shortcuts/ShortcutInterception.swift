@@ -35,6 +35,11 @@ nonisolated struct ShortcutInterception: Equatable {
         skhdBindings?.first { $0.takes(combo) }
     }
 
+    /// How many of the shortcuts skhd takes; 0 while skhd is not intercepting or its file could not be read
+    func skhdTakenCount(of shortcuts: [ShortcutBinding]) -> Int {
+        shortcuts.filter { skhdBinding(taking: $0.combo) != nil }.count
+    }
+
     /// The file name shown with a line ("skhdrc")
     var skhdFileName: String { skhdFile.map { ($0 as NSString).lastPathComponent } ?? "skhdrc" }
 }

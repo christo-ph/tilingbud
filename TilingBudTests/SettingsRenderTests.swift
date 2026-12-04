@@ -654,11 +654,13 @@ final class SettingsNavigationTests: XCTestCase {
 final class SidebarIssueTests: XCTestCase {
 
     func testOneRowPerIssueErrorsFirstEachLeadingToItsDetails() {
-        XCTAssertTrue(SidebarIssue.issues(missingRequired: [], fileProblems: 0).isEmpty, "nothing to do, no rows")
-        let issues = SidebarIssue.issues(missingRequired: ["Accessibility"], fileProblems: 2)
-        XCTAssertEqual(issues.map(\.level), [.error, .warning], "only a missing permission is an error")
-        XCTAssertEqual(issues.map(\.anchor), [.permissions, .problems])
+        XCTAssertTrue(SidebarIssue.issues(missingRequired: [], fileProblems: 0, skhdTaken: 0, notArriving: 0).isEmpty, "nothing to do, no rows")
+        let issues = SidebarIssue.issues(missingRequired: ["Accessibility"], fileProblems: 2, skhdTaken: 3, notArriving: 2)
+        XCTAssertEqual(issues.map(\.level), [.error, .warning, .warning, .warning], "only a missing permission is an error")
+        XCTAssertEqual(issues.map(\.anchor), [.permissions, .problems, .keyboardReaders, .shortcuts])
         XCTAssertEqual(issues.first?.title, "Accessibility is required")
+        XCTAssertEqual(issues[2].title, "skhd takes 3 shortcuts", "leads to the programs reading the keyboard first")
+        XCTAssertEqual(issues.last?.title, "2 shortcuts do not reach TilingBud", "leads to the shortcuts")
     }
 
     func testTheFeaturesAreSummedUpWithTheMissingOnesUnderThem() {

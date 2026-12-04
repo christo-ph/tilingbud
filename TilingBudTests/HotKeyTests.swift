@@ -372,6 +372,41 @@ final class ShortcutSuspensionTests: XCTestCase {
         XCTAssertEqual(controller.registered.map(\.combo), [combo("f13")])
     }
 
+    /// Presses the key press listener saw whose hot key never fired mark the shortcut; a press that fires clears it
+    func testPressesWithoutTheirHotKeyMarkTheShortcut() {
+        let center = HotKeyCenter()
+        var time = Date(timeIntervalSince1970: 0)
+        let controller = ShortcutController(center: center, now: { time })
+        defer { center.unregisterAll() }
+        controller.apply([binding("f7")])
+        for _ in 0..<2 {
+            controller.keyPressSeen(combo("f7"))
+            time += 1
+            controller.settleSwallowed()
+        }
+        XCTAssertEqual(controller.swallowedCombos, [combo("f7")])
+
+        controller.keyPressSeen(combo("f7"))
+        center.trigger(combo("f7"))
+        XCTAssertEqual(controller.swallowedCombos, [], "the hot key fired again")
+    }
+
+    /// While a shortcut is recorded the hot keys are off, so their presses are not lost
+    func testASuspendedControllerExpectsNoPress() {
+        let center = HotKeyCenter()
+        var time = Date(timeIntervalSince1970: 0)
+        let controller = ShortcutController(center: center, now: { time })
+        defer { center.unregisterAll() }
+        controller.apply([binding("f6")])
+        controller.suspend()
+        for _ in 0..<3 {
+            controller.keyPressSeen(combo("f6"))
+            time += 1
+            controller.settleSwallowed()
+        }
+        XCTAssertEqual(controller.swallowedCombos, [])
+    }
+
     func testClosingTheWindowWithoutRecordingChangesNothing() {
         let center = HotKeyCenter()
         let controller = ShortcutController(center: center)

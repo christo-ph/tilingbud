@@ -284,14 +284,14 @@ struct ShortcutAppsSection: View {
         if controller.keyTapMissing || !inputMonitoringAllowed {
             HStack(alignment: .firstTextBaseline) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-                Text("Catching keys in a mode and media keys need Input Monitoring.").fixedSize(horizontal: false, vertical: true)
+                Text("Catching keys in a mode, media keys and finding shortcuts other apps take need Input Monitoring.").fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Allow…") { _ = KeyEventTap.requestAccess() }
             }
         } else {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "checkmark.circle.fill").foregroundColor(.green).imageScale(.small)
-                Text("Input Monitoring for modes and media keys")
+                Text("Input Monitoring for modes, media keys and finding shortcuts other apps take")
                 Spacer()
                 Text("Granted").foregroundColor(.secondary)
             }

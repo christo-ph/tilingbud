@@ -22,7 +22,8 @@ enum AppVersion {
 }
 
 /// One thing that needs the user: an error stops features until the user acts (a missing required permission), a
-/// warning is a problem in the configuration file. Features not available are told under `FeatureSummary`.
+/// warning is a problem in the configuration file, shortcuts a running skhd takes or shortcuts whose presses do not
+/// reach TilingBud. Features not available are told under `FeatureSummary`.
 struct SidebarIssue: Equatable, Identifiable {
     enum Level { case warning, error }
 
@@ -31,11 +32,18 @@ struct SidebarIssue: Equatable, Identifiable {
     let level: Level
     let anchor: SettingsAnchor
 
-    /// Missing required permissions and settings first, then problems in the file
-    static func issues(missingRequired: [String], fileProblems: Int) -> [SidebarIssue] {
+    /// Missing required permissions and settings first, then problems in the file, then shortcuts skhd takes, then
+    /// other shortcuts whose presses do not reach TilingBud
+    static func issues(missingRequired: [String], fileProblems: Int, skhdTaken: Int, notArriving: Int) -> [SidebarIssue] {
         missingRequired.map { SidebarIssue(id: "requirement:\($0)", title: String(localized: "\($0) is required"), level: .error, anchor: .permissions) }
             + (fileProblems > 0
                ? [SidebarIssue(id: "file", title: String(localized: "\(fileProblems) problems in the configuration file"), level: .warning, anchor: .problems)]
+               : [])
+            + (skhdTaken > 0
+               ? [SidebarIssue(id: "skhd", title: String(localized: "skhd takes \(skhdTaken) shortcuts"), level: .warning, anchor: .keyboardReaders)]
+               : [])
+            + (notArriving > 0
+               ? [SidebarIssue(id: "notArriving", title: String(localized: "\(notArriving) shortcuts do not reach TilingBud"), level: .warning, anchor: .shortcuts)]
                : [])
     }
 }
@@ -85,16 +93,22 @@ struct SidebarAppRow: View {
 struct SidebarStatusRows: View {
     @ObservedObject var requirements: RequirementsModel
     @ObservedObject var configuration = ConfigStore.shared
+    @ObservedObject var shortcuts = ShortcutController.shared
     let readCapabilities: () -> [Capability: CapabilityStatus]
     @ObservedObject var navigation: SettingsNavigation
 
     @State private var capabilities: [Capability: CapabilityStatus] = [:]
+    @State private var interception = ShortcutInterception.none
     private let refresh = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
     private var issues: [SidebarIssue] {
         SidebarIssue.issues(
             missingRequired: requirements.missing.filter(\.isRequired).map(\.requirement.displayName),
-            fileProblems: configuration.issues.count)
+            fileProblems: configuration.issues.count,
+            skhdTaken: interception.skhdTakenCount(of: configuration.config.shortcuts),
+            notArriving: configuration.config.shortcuts.filter {
+                shortcuts.swallowedCombos.contains($0.combo.eitherSide) && interception.skhdBinding(taking: $0.combo) == nil
+            }.count)
     }
 
     private var features: FeatureSummary {
@@ -113,6 +127,13 @@ struct SidebarStatusRows: View {
         }
         .onAppear { capabilities = readCapabilities() }
         .onReceive(refresh) { _ in capabilities = readCapabilities() }
+        // Off the main thread: the tap list and, when it changed, skhd's file
+        .task {
+            while !Task.isCancelled {
+                interception = await Task.detached { ShortcutInterceptionReader.shared.read() }.value
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
     }
 
     /// - Parameters:

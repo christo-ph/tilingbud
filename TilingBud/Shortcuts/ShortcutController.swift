@@ -26,7 +26,8 @@ import os
 @MainActor
 final class ShortcutController: ObservableObject {
 
-    static let shared = ShortcutController()
+    /// The app's controller; only it listens to key presses (tests build controllers without the listener)
+    static let shared = ShortcutController(startKeyListener: { KeyPressListener(handler: $0) })
 
     nonisolated private static let logger = Logger(subsystem: "com.quantor.TilingBud", category: "shortcuts")
     private static let escape = KeyCombo.parse("escape")!
@@ -45,6 +46,10 @@ final class ShortcutController: ObservableObject {
 
     /// True while a capturing mode or a media key is configured and the key tap cannot be created (Input Monitoring)
     @Published private(set) var keyTapMissing = false
+
+    /// Combinations (either side) whose presses another program or macOS takes before their hot key; found only while
+    /// Input Monitoring lets the key press listener run
+    @Published private(set) var swallowedCombos: Set<KeyCombo> = []
 
     private var executor: CommandExecutor?
     private let center: HotKeyCenter
@@ -73,6 +78,11 @@ final class ShortcutController: ObservableObject {
     /// A capturing mode ends after this long without a key press
     private let captureTimeout: Duration
     private var captureEnd: Task<Void, Never>?
+    /// Starts the key press listener with a handler for every press it sees; nil when it cannot be created
+    private let startKeyListener: @MainActor (@escaping @MainActor (KeyCombo) -> Void) -> AnyObject?
+    private var keyListener: AnyObject?
+    private let now: () -> Date
+    private var swallowed = SwallowedShortcuts()
     /// The configured bindings of `[shortcuts]`, kept while the hot keys are suspended so they can be registered again.
     private var bindings: [ShortcutBinding] = []
     private var modes: [ShortcutMode] = []
@@ -108,7 +118,9 @@ final class ShortcutController: ObservableObject {
          postText: @escaping (String) -> Void = KeySender.type,
          startKeyTap: @escaping @MainActor (@escaping @MainActor (TappedKey) -> Bool) -> AnyObject? = { KeyEventTap(handler: $0) },
          captureTimeout: Duration = .seconds(120),
-         readInterception: @escaping @Sendable () -> ShortcutInterception = { ShortcutInterceptionReader.shared.read() }) {
+         readInterception: @escaping @Sendable () -> ShortcutInterception = { ShortcutInterceptionReader.shared.read() },
+         startKeyListener: @escaping @MainActor (@escaping @MainActor (KeyCombo) -> Void) -> AnyObject? = { _ in nil },
+         now: @escaping () -> Date = Date.init) {
         self.center = center ?? .shared
         self.readInterception = readInterception
         self.heldModifiers = heldModifiers
@@ -121,6 +133,8 @@ final class ShortcutController: ObservableObject {
         self.postText = postText
         self.startKeyTap = startKeyTap
         self.captureTimeout = captureTimeout
+        self.startKeyListener = startKeyListener
+        self.now = now
     }
 
     func setExecutor(_ executor: CommandExecutor?) {
@@ -146,6 +160,8 @@ final class ShortcutController: ObservableObject {
         })
         let failedKeys = Set(failures.map(\.combo))
         registeredCombos = combos.subtracting(failedKeys)
+        // The listener runs while a shortcut is registered; without Input Monitoring it cannot be created
+        keyListener = registeredCombos.isEmpty ? nil : (keyListener ?? startKeyListener { [weak self] in self?.keyPressSeen($0) })
         let failedBindings = all.filter { failedKeys.contains($0.combo.eitherSide) || !usable.contains($0) }
         failedCombos = Set(failedBindings.map(\.combo))
         registered = bindings.filter { !failedCombos.contains($0.combo) }
@@ -178,7 +194,7 @@ final class ShortcutController: ObservableObject {
             if interception.skhdUnreadable {
                 Self.logger.info("skhd's bindings could not be checked: configuration file not found or unreadable")
             } else {
-                let taken = bindings.filter { interception.skhdBinding(taking: $0.combo) != nil }.count
+                let taken = interception.skhdTakenCount(of: bindings)
                 Self.logger.info("skhd takes \(taken, privacy: .public) of \(bindings.count, privacy: .public) shortcut(s)")
             }
         }
@@ -288,10 +304,36 @@ final class ShortcutController: ObservableObject {
     }
 
     private func pressed(_ combo: KeyCombo) {
+        updateSwallowed(swallowed.arrived(combo, at: now()))
         let group = currentBindings.filter { $0.combo.eitherSide == combo }
         // Limit: the sides are read when the press is handled; a modifier let go within those milliseconds finds no binding
         guard let binding = Self.binding(in: group, held: heldModifiers()) else { return }
         run(binding)
+    }
+
+    /// A press the key press listener saw before any other program's tap: its hot key must follow while the
+    /// combination is registered and active (not suspended, not handed back for a mode, an app or a side)
+    func keyPressSeen(_ combo: KeyCombo) {
+        let combo = combo.eitherSide
+        let expected = center.isActive(combo)
+        updateSwallowed(swallowed.pressed(combo, expected: expected, at: now()))
+        // Typing and keys without a shortcut wait for nothing
+        guard expected else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(SwallowedShortcuts.window))
+            self?.settleSwallowed()
+        }
+    }
+
+    /// Counts the presses whose hot key did not follow in time
+    func settleSwallowed() {
+        updateSwallowed(swallowed.expire(at: now()))
+    }
+
+    private func updateSwallowed(_ changed: Bool) {
+        guard changed else { return }
+        swallowedCombos = swallowed.marked
+        Self.logger.info("\(self.swallowedCombos.count, privacy: .public) shortcut(s) do not reach TilingBud")
     }
 
     /// Unregisters the hot keys until `resume()`; a configuration reload in between is kept for then.

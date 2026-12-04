@@ -605,6 +605,16 @@
         }
       }
     },
+    "%@ sees key presses before TilingBud. Give it other keys than your TilingBud shortcuts." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ sieht Tastendrücke vor TilingBud. Gib ihm andere Tasten als deine TilingBud-Tastenkürzel."
+          }
+        }
+      }
+    },
     "%@ since launch" : {
       "localizations" : {
         "de" : {
@@ -1112,6 +1122,46 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld problems in the configuration file…"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld shortcuts do not reach TilingBud" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tastenkürzel kommt nicht bei TilingBud an"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Tastenkürzel kommen nicht bei TilingBud an"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld shortcut does not reach TilingBud"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld shortcuts do not reach TilingBud"
                 }
               }
             }
@@ -1957,6 +2007,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ein Symbol in der Menüleiste für jedes Fenster"
+          }
+        }
+      }
+    },
+    "Another app takes these keys" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine andere App belegt diese Tasten"
           }
         }
       }
@@ -2842,12 +2902,12 @@
         }
       }
     },
-    "Catching keys in a mode and media keys need Input Monitoring." : {
+    "Catching keys in a mode, media keys and finding shortcuts other apps take need Input Monitoring." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tasten im Modus abfangen und Medientasten brauchen die Eingabeüberwachung."
+            "value" : "Tasten im Modus abfangen, Medientasten und Tastenkürzel finden, die andere Apps belegen, brauchen die Eingabeüberwachung."
           }
         }
       }
@@ -5170,12 +5230,12 @@
         }
       }
     },
-    "Input Monitoring for modes and media keys" : {
+    "Input Monitoring for modes, media keys and finding shortcuts other apps take" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eingabeüberwachung für Modi und Medientasten"
+            "value" : "Eingabeüberwachung für Modi, Medientasten und Tastenkürzel, die andere Apps belegen"
           }
         }
       }
@@ -14635,6 +14695,16 @@
         }
       }
     },
+    "macOS takes these keys: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS belegt diese Tasten: %@"
+          }
+        }
+      }
+    },
     "macOS uses the same keys: %@" : {
       "localizations" : {
         "de" : {
@@ -15527,6 +15597,56 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "size muss eine Zahl von 24 bis 56 sein"
+          }
+        }
+      }
+    },
+    "skhd" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "skhd"
+          }
+        }
+      }
+    },
+    "skhd takes %lld shortcuts" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "skhd belegt %lld Tastenkürzel"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "skhd belegt %lld Tastenkürzel"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "skhd takes %lld shortcut"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "skhd takes %lld shortcuts"
+                }
+              }
+            }
           }
         }
       }

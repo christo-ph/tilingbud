@@ -267,14 +267,20 @@ enum ShortcutStatus: Equatable {
     case notActive
     /// Registered, but a program's event tap sees the keys first and drops them (a skhd binding in that file and line)
     case takenBy(program: String, file: String, line: Int)
+    /// Registered, but its presses were seen and its hot key did not follow (`SwallowedShortcuts`); `macOS` names
+    /// macOS's shortcut on the same keys, the likely taker, when there is one
+    case notArriving(macOS: String?)
 
+    /// - Parameter swallowed: Combinations (either side) whose presses do not reach TilingBud
     static func of(_ combo: KeyCombo, systemShortcuts: [KeyCombo: String], failed: Set<KeyCombo>,
-                   interception: ShortcutInterception = .none) -> ShortcutStatus {
+                   interception: ShortcutInterception = .none, swallowed: Set<KeyCombo> = []) -> ShortcutStatus {
         if failed.contains(combo) { return .notActive }
         if let skhd = interception.skhd, let binding = interception.skhdBinding(taking: combo) {
             return .takenBy(program: skhd.name, file: interception.skhdFileName, line: binding.line)
         }
-        if let name = systemShortcuts[combo.eitherSide] { return .sharedWithMacOS(name) }
+        let macOS = systemShortcuts[combo.eitherSide]
+        if swallowed.contains(combo.eitherSide) { return .notArriving(macOS: macOS) }
+        if let macOS { return .sharedWithMacOS(macOS) }
         return .active
     }
 }

@@ -231,7 +231,7 @@ enum SettingsAnchor: String, CaseIterable {
     case controlBar, controlBarAppearance, controlBarSections, controlBarLabel, controlBarActions
     case borders, focus, unpluggedDisplay
     case rules
-    case shortcuts, shortcutHelp, signals, keyboardKeys, windowDrag, commandLine
+    case shortcuts, shortcutHelp, keyboardReaders, signals, keyboardKeys, windowDrag, commandLine
     case permissions, features, displays, configurationFile, unusedSpaces, problems, backups, performance, ownUse
 
     var page: SettingsPage {
@@ -244,7 +244,7 @@ enum SettingsAnchor: String, CaseIterable {
         case .layoutDefaults, .splitOptions, .mainOptions, .stackedOptions, .scrollOptions, .gaps, .dockedZone, .floatToggle, .notArranged, .movingByHand:
             return .layout
         case .rules: return .apps
-        case .shortcuts, .shortcutHelp: return .shortcuts
+        case .shortcuts, .shortcutHelp, .keyboardReaders: return .shortcuts
         case .signals: return .signals
         case .keyboardKeys, .windowDrag: return .keyboard
         case .commandLine: return .commandLine

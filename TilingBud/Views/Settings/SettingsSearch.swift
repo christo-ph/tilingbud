@@ -82,6 +82,7 @@ extension SettingsAnchor {
         case .keyboardKeys: return "Keys"
         case .windowDrag: return "Windows with the Mouse"
         case .shortcutHelp: return "Try It"
+        case .keyboardReaders: return "Apps Reading the Keyboard First"
         case .commandLine: return "Command Line"
         case .permissions: return "Permissions"
         case .features: return "Features"
@@ -149,6 +150,7 @@ extension SettingsAnchor {
         case .keyboardKeys: return ["Caps Lock as Control and Escape", "Longest tap"]
         case .windowDrag: return ["Drag windows with a modifier key", "Modifier key", "Dragging with the right button", "Resize"]
         case .shortcutHelp: return ["Try shortcuts", "Show what a shortcut does", "Recently Run"]
+        case .keyboardReaders: return ["skhd"]
         case .commandLine: return ["tilingbud command", "Command server"]
         case .permissions: return []
         case .features: return ["Features", "Available", "Not available"]

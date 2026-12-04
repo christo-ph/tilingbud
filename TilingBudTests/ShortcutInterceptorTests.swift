@@ -197,6 +197,20 @@ final class ShortcutInterceptionStatusTests: XCTestCase {
                        .takenBy(program: "skhd", file: "skhdrc", line: 1))
     }
 
+    /// A shortcut whose presses were seen without their hot key: after a failed registration and skhd's file, before a
+    /// macOS shortcut on the same keys, which it then names
+    func testAShortcutThatDoesNotArriveIsMarkedUnlessSomethingMoreExactIsKnown() {
+        let state = interception([skhd], "lctrl - 2 : echo")
+        let ctrl3 = combo("ctrl+3")
+        XCTAssertEqual(ShortcutStatus.of(combo("lctrl+3"), systemShortcuts: [:], failed: [], interception: state, swallowed: [ctrl3]),
+                       .notArriving(macOS: nil), "marked on either side, as registered")
+        XCTAssertEqual(ShortcutStatus.of(ctrl3, systemShortcuts: [ctrl3: "Switch to Desktop 3"], failed: [], swallowed: [ctrl3]),
+                       .notArriving(macOS: "Switch to Desktop 3"))
+        XCTAssertEqual(ShortcutStatus.of(ctrl3, systemShortcuts: [:], failed: [ctrl3], swallowed: [ctrl3]), .notActive)
+        XCTAssertEqual(ShortcutStatus.of(combo("lctrl+2"), systemShortcuts: [:], failed: [], interception: state, swallowed: [combo("ctrl+2")]),
+                       .takenBy(program: "skhd", file: "skhdrc", line: 1), "skhd's file names the line")
+    }
+
     func testAnUnreadableSkhdFileIsReported() {
         let state = interception([skhd], nil)
         XCTAssertTrue(state.skhdUnreadable)
