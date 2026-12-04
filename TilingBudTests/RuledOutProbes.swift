@@ -1045,4 +1045,80 @@ extension RuledOutProbes {
             return nil
         }
     }
+
+    // MARK: - Swallowed shortcuts
+
+    /// Counts the presses of one key a tap sees; with `drop` set it swallows them (an active tap, as skhd's)
+    private final class KeyTapProbe {
+        let keyCode: Int64
+        let drop: Bool
+        var seen = 0
+        private var port: CFMachPort?
+        private var source: CFRunLoopSource?
+
+        /// Nil when macOS refuses the tap (Input Monitoring for listening, Accessibility for an active tap)
+        init?(keyCode: Int64, location: CGEventTapLocation, drop: Bool) {
+            self.keyCode = keyCode
+            self.drop = drop
+            let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
+            guard let port = CGEvent.tapCreate(tap: location, place: .headInsertEventTap, options: drop ? .defaultTap : .listenOnly,
+                                               eventsOfInterest: mask, callback: { _, type, event, info in
+                guard let info, type == .keyDown || type == .keyUp else { return Unmanaged.passUnretained(event) }
+                let tap = Unmanaged<KeyTapProbe>.fromOpaque(info).takeUnretainedValue()
+                guard event.getIntegerValueField(.keyboardEventKeycode) == tap.keyCode else { return Unmanaged.passUnretained(event) }
+                if type == .keyDown { tap.seen += 1 }
+                return tap.drop ? nil : Unmanaged.passUnretained(event)
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return nil }
+            self.port = port
+            source = CFMachPortCreateRunLoopSource(nil, port, 0)
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+
+        func stop() {
+            if let port { CGEvent.tapEnable(tap: port, enable: false) }
+            if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+            port = nil
+            source = nil
+        }
+    }
+
+    /// Finding swallowed shortcuts by observation: a listen-only tap at the HID location sees a press that an active
+    /// session tap of another program then drops. F19 with Control-Option, which nothing else binds, is posted at the
+    /// HID location once without and once with a dropping session tap. That a dropped press leaves the hot key silent
+    /// is measured with real presses (`keyboard-tap-before-hot-keys`); a test host receives no hot key presses.
+    func testAHIDTapSeesAPressASessionTapSwallows() async throws {
+        try await probe("TILINGBUD_LIVE_PROBE_SWALLOWED_SHORTCUT", feature: "finding swallowed shortcuts by observation") {
+            guard CGPreflightListenEventAccess() else { return .undecided(reason: "needs Input Monitoring for the test host") }
+            guard AXIsProcessTrusted() else { return .undecided(reason: "needs Accessibility for the dropping tap") }
+            let keyCode: CGKeyCode = 80   // kVK_F19
+            guard let listener = KeyTapProbe(keyCode: Int64(keyCode), location: .cghidEventTap, drop: false) else {
+                return .undecided(reason: "the listen-only HID tap could not be created")
+            }
+            defer { listener.stop() }
+
+            /// How many presses the HID tap saw
+            func press() async throws -> Int {
+                let before = listener.seen
+                let source = CGEventSource(stateID: .hidSystemState)
+                for isDown in [true, false] {
+                    let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: isDown)
+                    event?.flags = [.maskControl, .maskAlternate]
+                    event?.post(tap: .cghidEventTap)
+                }
+                try await Task.sleep(for: .milliseconds(300))
+                return listener.seen - before
+            }
+
+            let free = try await press()
+            guard let dropper = KeyTapProbe(keyCode: Int64(keyCode), location: .cgSessionEventTap, drop: true) else {
+                return .undecided(reason: "the dropping session tap could not be created")
+            }
+            let swallowed = try await press()
+            dropper.stop()
+            lines.append("without a dropping tap: HID tap saw \(free)")
+            lines.append("with a dropping session tap: HID tap saw \(swallowed), session tap saw and dropped \(dropper.seen)")
+            return free == 1 && swallowed == 1 && dropper.seen == 1
+                ? .stillWorks : .stoppedWorking(path: "a listen-only HID tap seeing a press a session tap drops")
+        }
+    }
 }

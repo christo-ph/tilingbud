@@ -165,6 +165,7 @@ live *names: live-tests
         "PROBE_BRIDGED_SWITCH|RuledOutProbes/testSwitchingSpacesThroughTheBridge|PROBE_BRIDGED_SWITCH=1||probe_bridged_switch"
         "PROBE_SPACE_DESTROY|RuledOutProbes/testRemovingADesktopThroughTheBridge|PROBE_SPACE_DESTROY=1||probe_space_destroy"
         "PROBE_TRANSACTION_MOVE|RuledOutProbes/testMovingAnotherAppsWindowInATransaction|PROBE_TRANSACTION_MOVE=1|Activity Monitor|probe_transaction_move"
+        "PROBE_SWALLOWED_SHORTCUT|RuledOutProbes/testAHIDTapSeesAPressASessionTapSwallows|PROBE_SWALLOWED_SHORTCUT=1||probe_swallowed_shortcut"
         "PROBE_UPDATE_FREEZE|RuledOutProbes/testFreezingScreenUpdatesHoldsOtherAppsWindowsBack|PROBE_UPDATE_FREEZE=1|Activity Monitor,Font Book|probe_update_freeze"
         "AX_WINDOW_ID|RuledOutProbes/testWindowIDOfAnAccessibilityElementAsksTheApp|AX_WINDOW_ID=1|Activity Monitor|ax_window_id"
         "WINDOW_EVENTS|RuledOutProbes/testWindowServerEventsOfAnotherAppsWindow|WINDOW_EVENTS=1||window_events"
