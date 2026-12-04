@@ -103,6 +103,38 @@ final class CommandServerTests: XCTestCase {
         XCTAssertEqual(order, ["slow", "fast"])
     }
 
+    func testACommandTakingSecondsKeepsItsConnectionUntilItsResult() async throws {
+        // A move by drag takes a second or more; `just live CLI` got "no reply" for the second move (2026-12-05)
+        let server = CommandServer(path: path, readTimeout: 0.3) { request in
+            try? await Task.sleep(for: .seconds(2))
+            return .success(message: request.args.joined(separator: " "))
+        }
+        try server.start()
+        self.server = server
+        let reply = try await send(["window", "--space", "1", "--follow"], to: path)
+        XCTAssertEqual(reply, .success(message: "window --space 1 --follow"))
+    }
+
+    func testACommandOverTheLimitIsAnsweredWithAnErrorAndTheNextOneWaitsForIt() async throws {
+        var finished: [String] = []
+        let server = CommandServer(path: path, readTimeout: 0.3, replyLimit: 0.5) { request in
+            if request.args.first == "slow" { try? await Task.sleep(for: .seconds(1)) }
+            finished.append(request.args.joined(separator: " "))
+            return .success(message: request.args.joined(separator: " "))
+        }
+        try server.start()
+        self.server = server
+        let started = ContinuousClock.now
+        let reply = try await send(["slow"], to: path)
+        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(900), "answered at the limit, not at the end")
+        XCTAssertEqual(reply.code, .failed)
+        XCTAssertTrue(reply.error?.contains("within 0.5 s") == true, reply.error ?? "")
+        XCTAssertEqual(finished, [], "the command runs on")
+        let next = try await send(["refresh"], to: path)
+        XCTAssertEqual(next, .success(message: "refresh"))
+        XCTAssertEqual(finished, ["slow", "refresh"], "commands still run one at a time in arrival order")
+    }
+
     func testMalformedRequestGetsAUsageErrorAndTheServerKeepsServing() async throws {
         try startServer()
         let reply = await rawExchange(Data("not json\n".utf8), path: path)

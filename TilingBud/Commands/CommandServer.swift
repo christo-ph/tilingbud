@@ -6,8 +6,9 @@
 //  The app's end of the command socket. Listens on a Unix domain socket that only the owning user can
 //  reach (mode 0600, peer uid checked), reads one request per connection and hands it to the executor.
 //  Commands run one at a time in arrival order on the main actor; reading and writing happen on
-//  background queues, so a slow or silent client never blocks the interface. A `subscribe` request is no command: its
-//  connection stays open and goes to the event stream.
+//  background queues, so a slow or silent client never blocks the interface. A command keeps its connection until its
+//  result is there (a move by drag takes a second or more); one that takes longer than `replyLimit` is answered with an
+//  error and runs on. A `subscribe` request is no command: its connection stays open and goes to the event stream.
 //
 
 import Foundation
@@ -32,6 +33,8 @@ nonisolated final class CommandServer: @unchecked Sendable {
     let path: String
     /// How long a client may take to send its request
     let readTimeout: TimeInterval
+    /// How long a client waits for a command's result before it gets an error; above a move by drag's worst case
+    let replyLimit: TimeInterval
 
     private let handler: Handler
     /// Where `subscribe` requests go; nil: they fail
@@ -45,9 +48,11 @@ nonisolated final class CommandServer: @unchecked Sendable {
 
     private static let logger = Logger(subsystem: "com.quantor.TilingBud", category: "commands")
 
-    init(path: String = CommandWire.socketPath(), readTimeout: TimeInterval = 2, events: EventStream? = nil, handler: @escaping Handler) {
+    init(path: String = CommandWire.socketPath(), readTimeout: TimeInterval = 2, replyLimit: TimeInterval = 5,
+         events: EventStream? = nil, handler: @escaping Handler) {
         self.path = path
         self.readTimeout = readTimeout
+        self.replyLimit = replyLimit
         self.events = events
         self.handler = handler
         (requests, continuation) = AsyncStream.makeStream()
@@ -75,10 +80,18 @@ nonisolated final class CommandServer: @unchecked Sendable {
         }
         listener = socket
 
-        Task { @MainActor [handler, queue, requests] in
+        Task { @MainActor [handler, queue, requests, replyLimit] in
             for await (client, request) in requests {
+                let answer = Answer(client: client)
+                // Fires off the main actor, so it also answers while the command blocks it
+                let limit = DispatchWorkItem {
+                    Self.logger.error("command server: \(request.args.first ?? "", privacy: .public) took longer than \(replyLimit, privacy: .public) s, answered with an error")
+                    answer.send(.failure(.failed, "TilingBud did not finish the command within \(Self.seconds(replyLimit)); it may still take effect"))
+                }
+                queue.asyncAfter(deadline: .now() + replyLimit, execute: limit)
                 let reply = await handler(request)
-                queue.async { Self.send(reply, to: client) }
+                limit.cancel()
+                queue.async { answer.send(reply) }
             }
         }
 
@@ -156,6 +169,26 @@ nonisolated final class CommandServer: @unchecked Sendable {
     private static func send(_ reply: CommandWire.Reply, to client: Int32) {
         if let data = try? reply.encoded() { _ = UnixSocket.writeAll(data, to: client) }
         close(client)
+    }
+
+    private static func seconds(_ interval: TimeInterval) -> String {
+        interval == interval.rounded() ? "\(Int(interval)) s" : String(format: "%.1f s", interval)
+    }
+
+    /// A command's connection, answered once: by its result or by the error at the limit, whichever comes first
+    nonisolated private final class Answer: Sendable {
+        private let client: Int32
+        private let answered = OSAllocatedUnfairLock(initialState: false)
+
+        init(client: Int32) { self.client = client }
+
+        func send(_ reply: CommandWire.Reply) {
+            let first = answered.withLock { answered in
+                defer { answered = true }
+                return !answered
+            }
+            if first { CommandServer.send(reply, to: client) }
+        }
     }
 
     // MARK: - The socket file
