@@ -238,7 +238,7 @@ private struct PermissionGuideView: View {
             step(1) { Text("Click \"+\" below the list.") }
             step(2) {
                 if guide.isInApplications {
-                    Text("Choose TilingBud: the file dialog opens at Applications.")
+                    Text("Choose TilingBud: it is in the list \"+\" shows, or in the file dialog at Applications.")
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Choose TilingBud in the file dialog.")

@@ -3072,12 +3072,12 @@
         }
       }
     },
-    "Choose TilingBud: the file dialog opens at Applications." : {
+    "Choose TilingBud: it is in the list \"+\" shows, or in the file dialog at Applications." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "TilingBud auswählen: Der Dateidialog öffnet sich im Ordner „Programme“."
+            "value" : "TilingBud auswählen: Es steht in der Liste, die „+“ zeigt, oder im Dateidialog im Ordner „Programme“."
           }
         }
       }
