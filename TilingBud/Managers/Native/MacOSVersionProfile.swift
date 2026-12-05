@@ -61,7 +61,7 @@ nonisolated struct MacOSVersion: Equatable, Comparable {
     }
 }
 
-/// Ways of moving a window to another space, in the order of preference of the default profile.
+/// Ways of moving a window to another space.
 nonisolated enum WindowMoveStrategyKind: String, CaseIterable {
     /// The window server's bridged move operation: instant and invisible
     case bridgedOperation
@@ -69,10 +69,18 @@ nonisolated enum WindowMoveStrategyKind: String, CaseIterable {
     /// Hold the window at its title bar while "Move left/right a space" switches: visible, about 1 s
     case dragDuringSwitch
 
+    /// Assign the app to the space and release the assignment: instant and invisible, but moves every window of the
+    /// app, so it is tried only when all of them go (never part of a profile's order)
+    case processAssignment
+
+    /// The kinds that move single windows: the ones a profile orders
+    static let singleWindowKinds: [WindowMoveStrategyKind] = allCases.filter { $0 != .processAssignment }
+
     var code: DiagnosticCode {
         switch self {
         case .bridgedOperation: return .moveBridged
         case .dragDuringSwitch: return .moveDrag
+        case .processAssignment: return .moveProcessAssignment
         }
     }
 }
@@ -105,7 +113,7 @@ nonisolated struct MacOSVersionProfile: Equatable {
     /// Versions the profile applies to: `lowerBound` inclusive, `upperBound` exclusive
     let versions: Range<MacOSVersion>?
 
-    /// Order in which move strategies are tried
+    /// Order in which the move strategies for single windows are tried
     let moveStrategyOrder: [WindowMoveStrategyKind]
 
     /// Whether the synthetic Dock swipe needs the extra IOHID payload to be accepted
@@ -132,13 +140,14 @@ nonisolated struct MacOSVersionProfile: Equatable {
     var switchesBySwipeFirst: Bool { spaceSwitchOrder.first == .dockSwipe }
 
     /// Used for every version no range covers, including future ones. Follows the newest known
-    /// version (27), which needs the swipe payload and moves windows with the bridged operation. The swipe
-    /// switches in a short moment on 27.0.1 (26A434, SIP on), focusing a window slides the full 0.45 s, so it comes first.
-    /// From 27.3 an app cannot show the permission dialog (26C5047e: no window, the app is not listed), so the guided
-    /// grant comes first.
+    /// version (27.3), which needs the swipe payload. The swipe switches in a short moment on 27.0.1 (26A434, SIP on),
+    /// focusing a window slides the full 0.45 s, so it comes first. From 27.3 an app cannot show the permission dialog
+    /// (26C5047e: no window, the app is not listed), so the guided grant comes first, and WindowManager rejects the
+    /// bridged move from other apps (26C5047e, 26C5056a), so the drag comes first; the bridged move stays verified per
+    /// session and is used again where it works.
     // macos-behavior: dock-swipe-iohid-payload
     static let standard = MacOSVersionProfile(
-        name: "default", versions: nil, moveStrategyOrder: [.bridgedOperation, .dragDuringSwitch],
+        name: "default", versions: nil, moveStrategyOrder: [.dragDuringSwitch, .bridgedOperation],
         swipeCarriesIOHIDPayload: true, spaceSwitchOrder: [.dockSwipe, .windowFocus, .helperWindow, .desktopShortcut],
         permissionRequestOrder: [.guidedGrant, .systemDialog], accessibilityList: .systemAndAppProtectionOverride)
 
@@ -150,11 +159,11 @@ nonisolated struct MacOSVersionProfile: Equatable {
             versions: MacOSVersion(major: 26, minor: 0)..<MacOSVersion(major: 27, minor: 0),
             moveStrategyOrder: [.bridgedOperation, .dragDuringSwitch],
             swipeCarriesIOHIDPayload: false),
-        // As the default, but these versions still show the permission dialog
+        // As the default, but these versions still show the permission dialog and take the bridged move
         MacOSVersionProfile(
             name: "macOS 27.0 to 27.2",
             versions: MacOSVersion(major: 27, minor: 0)..<MacOSVersion(major: 27, minor: 3),
-            moveStrategyOrder: standard.moveStrategyOrder,
+            moveStrategyOrder: [.bridgedOperation, .dragDuringSwitch],
             swipeCarriesIOHIDPayload: standard.swipeCarriesIOHIDPayload,
             dragTiming: standard.dragTiming,
             heldSwitchOrder: standard.heldSwitchOrder,

@@ -513,7 +513,8 @@ final class RuledOutProbes: XCTestCase {
     }
 
     /// Reordering desktops without Mission Control: the bridged space move puts a hidden desktop of the main display one
-    /// position later on the same display and back
+    /// position later on the same display and back. A lead until 27.3 (26C5056a), where it had no effect: ruled out
+    /// since, the probe fails when it works again
     func testReorderingDesktopsThroughTheBridge() async throws {
         try await probe("TILINGBUD_LIVE_PROBE_SPACE_REORDER", feature: "reordering desktops through the bridge") {
             let manager = NativeManager()
@@ -531,12 +532,13 @@ final class RuledOutProbes: XCTestCase {
             let restored = try await manager.querySnapshot().regularSpaces(onDisplay: 1).map { $0.id }
             lines.append("order \(desktops.map(\.id)); space \(space) to position \(from + 2): \(moved); back: \(restored)")
             XCTAssertEqual(restored, desktops.map(\.id), "the probe left the desktops in another order")
-            return moved.firstIndex(of: space) == from + 1 ? .stillWorks : .stoppedWorking(path: "bridged space move on the same display")
+            return .ruledOut([("bridged space move on the same display", moved.firstIndex(of: space) == from + 1)])
         }
     }
 
     /// Switching spaces through the bridge (a fallback should the Dock swipe stop working): the main display shows its
-    /// next desktop through `SLSBridgedManagedDisplaySetCurrentSpaceOperation` and the former one again
+    /// next desktop through `SLSBridgedManagedDisplaySetCurrentSpaceOperation` and the former one again. A lead until
+    /// 27.3 (26C5056a), where the next desktop was not shown: ruled out since, the probe fails when it works again
     func testSwitchingSpacesThroughTheBridge() async throws {
         try await probe("TILINGBUD_LIVE_PROBE_BRIDGED_SWITCH", feature: "switching spaces through the bridge") {
             let manager = NativeManager()
@@ -557,12 +559,13 @@ final class RuledOutProbes: XCTestCase {
                 lines.append("to space \(goal.index): \(arrived ? String(format: "shown after %.3f s", Date().timeIntervalSince(start)) : "not shown")")
                 shown.append(arrived)
             }
-            return shown.allSatisfy { $0 } ? .stillWorks : .stoppedWorking(path: "bridged set current space")
+            return .ruledOut([("bridged set current space", shown.first == true)])
         }
     }
 
     /// Removing a desktop without Mission Control: a desktop added through Mission Control (the app's way) is removed
-    /// with `SLSBridgedSpaceDestroyOperation`; Mission Control removes it if the bridge did not
+    /// with `SLSBridgedSpaceDestroyOperation`; Mission Control removes it if the bridge did not. A lead until 27.3
+    /// (26C5056a), where the desktop stayed: ruled out since, the probe fails when it works again
     func testRemovingADesktopThroughTheBridge() async throws {
         try await probe("TILINGBUD_LIVE_PROBE_SPACE_DESTROY", feature: "removing a desktop through the bridge") {
             guard AXIsProcessTrusted() else { return .undecided(reason: "no Accessibility access (adding the desktop needs Mission Control)") }
@@ -577,7 +580,7 @@ final class RuledOutProbes: XCTestCase {
             let removed = try await !manager.querySnapshot().spaces.contains { $0.id == added }
             lines.append("desktop \(added) added through Mission Control, removed through the bridge: \(removed)")
             if !removed { try await manager.destroySpace(id: added) }
-            return removed ? .stillWorks : .stoppedWorking(path: "bridged space destroy")
+            return .ruledOut([("bridged space destroy", removed)])
         }
     }
 }

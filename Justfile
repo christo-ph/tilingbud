@@ -149,7 +149,7 @@ live *names: live-tests
         "FOCUS|LiveFocusTests|FOCUS=1|Activity Monitor,Font Book|focus_live"
         "AX|AXWindowAccessTests/testLiveLookupOfWindowsOnCurrentAndOtherSpaces,WindowTitleTests/testLiveAccessibilityTitlesForCurrentSpaceWindows|AX=1|Activity Monitor|ax_lookup ax_titles"
         "TILE|LiveTilingTests|TILE=1 TILE_PRELAUNCHED=1|Activity Monitor,Font Book|tile_live"
-        "MOVE|WindowMoveLiveTests|MOVE=1|Activity Monitor|move_live"
+        "MOVE|WindowMoveLiveTests|MOVE=1|Activity Monitor|move_live move_electron_live move_app_live"
         "DIVIDER|LiveDividerDragTests|DIVIDER=1|Activity Monitor,Font Book|divider_live"
         "SPACE_EDIT|LiveSpaceEditTests/testLiveCreateAndDestroyASpace|SPACE_EDIT=1||space_edit_live"
         "SPACE_TO_DISPLAY|LiveSpaceEditTests/testLiveMoveASpaceToTheOtherDisplayDirectly|SPACE_TO_DISPLAY=1||space_to_display_live"

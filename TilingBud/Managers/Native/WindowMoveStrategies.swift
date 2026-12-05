@@ -12,6 +12,8 @@
 //  2. Drag during a space switch: hold the window at its title bar while the shown space
 //     changes, drop it, optionally switch back. Visible, about 1 s, needs only Accessibility and
 //     the system's space shortcuts. Built from the reusable blocks in WindowDrag.swift.
+//  3. Process assignment: the window server puts every window of an app on the space, then the
+//     assignment is released. Instant and invisible, but only for moves of all windows of an app.
 //
 
 import Foundation
@@ -73,6 +75,61 @@ struct BridgedMoveStrategy: WindowMoveStrategy {
     func move(_ windows: [Window], to target: ListedSpace, spaces: [ListedSpace], returnToOrigin: Bool) async throws {
         guard mover.requestMove(windowIDs: windows.map(\.id), toSpaceID: target.space.id) else {
             throw TilingManagerError.operationFailed("The system did not accept the move request")
+        }
+    }
+}
+
+// MARK: - Process assignment
+
+/// Moves every window of one app: assigns the app to the target space, waits until the windows are there and releases
+/// the assignment (space 0), so new windows of the app open on the shown space again. The caller uses it only when all
+/// windows of the app go to the target.
+@MainActor
+// macos-behavior: process-assign-to-space
+struct ProcessAssignmentStrategy: WindowMoveStrategy {
+    let assigner: ProcessSpaceAssigning
+    let source: WindowServerSource
+
+    /// How long the windows may take to show up on the target before the assignment is released
+    var arrivalTimeout: Duration = .milliseconds(600)
+
+    private static let logger = Logger(subsystem: "com.quantor.TilingBud", category: "move")
+
+    var kind: WindowMoveStrategyKind { .processAssignment }
+
+    var requirements: [SystemRequirement] { [] }
+
+    func unavailability() -> CapabilityStatus? {
+        assigner.isSupported ? nil : .unavailable(code: .missingProcessAssignment)
+    }
+
+    func move(_ windows: [Window], to target: ListedSpace, spaces: [ListedSpace], returnToOrigin: Bool) async throws {
+        let pids = Set(windows.map(\.pid))
+        guard pids.count == 1, let pid = pids.first else {
+            throw TilingManagerError.operationFailed("The system did not accept the move request")
+        }
+        guard let status = assigner.assign(pid: pid, toSpace: target.space.id) else {
+            throw TilingManagerError.operationFailed("The system did not accept the move request")
+        }
+        defer { release(pid) }
+        guard status == 0 else {
+            Self.logger.info("assigning process \(pid, privacy: .public) to space \(target.space.id, privacy: .public) returned \(status, privacy: .public)")
+            throw TilingManagerError.operationFailed("The system did not accept the move request")
+        }
+        // The assignment also catches windows that open while it is set: release it as soon as the windows are there
+        let ids = windows.map(\.id)
+        let deadline = ContinuousClock.now.advanced(by: arrivalTimeout)
+        while ContinuousClock.now < deadline {
+            let locations = source.spaceIDs(forWindows: ids)
+            if ids.allSatisfy({ locations[$0] == [target.space.id] }) { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func release(_ pid: Int) {
+        let status = assigner.assign(pid: pid, toSpace: 0)
+        if status != 0 {
+            Self.logger.error("releasing the space assignment of process \(pid, privacy: .public) returned \(status.map(String.init) ?? "nothing", privacy: .public)")
         }
     }
 }
@@ -210,7 +267,9 @@ final class DragMoveStrategy: WindowMoveStrategy {
             }
             everHeld = true
             let way = await heldSwitcher.travel(toPosition: targetPosition, position: position, holding: grip)
-            await grip.release()
+            if !(await grip.release()) {
+                Self.logger.info("window \(window.id, privacy: .public) was let go away from where it was taken")
+            }
             let arrived = await wait(timing.arrivalTimeout) {
                 source.spaceIDs(forWindows: [window.id])[window.id] == [targetID]
             }

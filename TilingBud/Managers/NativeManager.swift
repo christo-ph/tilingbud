@@ -62,11 +62,14 @@ internal class NativeManager: TilingManagerProtocol {
     /// Ways of moving windows between spaces, in the order they are tried; tests inject fakes
     private var moveStrategies: [WindowMoveStrategy] = []
 
+    /// Way of moving all windows of an app at once, tried before `moveStrategies` when every window of the app goes
+    private var appMoveStrategy: WindowMoveStrategy?
+
     /// Strategies that had no effect in this session, with the observed result
     private var failedMoveStrategies: [WindowMoveStrategyKind: String] = [:]
 
-    /// Strategy whose move of another app's window was seen arriving in this session
-    private var verifiedMoveStrategy: WindowMoveStrategyKind?
+    /// Strategies whose move of another app's window was seen arriving in this session
+    private var verifiedMoveStrategies: Set<WindowMoveStrategyKind> = []
 
     /// The move that runs or was requested last; the next one waits for it
     private var lastMove: Task<Void, Never>?
@@ -174,7 +177,8 @@ internal class NativeManager: TilingManagerProtocol {
     ///   - source: Window server reader; tests inject fixtures
     ///   - focuser: Focus implementation; tests inject a recording fake
     ///   - moveStrategies: Ways of moving windows in the order to try; nil builds the system's strategies
-    ///     in the order of `versionProfile`
+    ///     in the order of `versionProfile` and the system's process assignment for whole apps
+    ///   - appMoveStrategy: Way of moving all windows of an app at once, used with injected `moveStrategies`
     ///   - permissions: Permission state; tests inject controlled answers
     ///   - frameControl: Opens a window for placement; nil uses Accessibility
     init(
@@ -182,6 +186,7 @@ internal class NativeManager: TilingManagerProtocol {
         source: WindowServerSource? = nil,
         focuser: WindowFocusing? = nil,
         moveStrategies: [WindowMoveStrategy]? = nil,
+        appMoveStrategy: WindowMoveStrategy? = nil,
         versionProfile: MacOSVersionProfile = .current,
         switchDriver: SpaceSwitchDriver? = nil,
         spaceEditor: SpaceEditing? = nil,
@@ -226,6 +231,9 @@ internal class NativeManager: TilingManagerProtocol {
         self.moveStrategies = moveStrategies ?? Self.systemMoveStrategies(
             profile: versionProfile, api: api, source: self.source, focuser: self.focuser,
             switcher: spaceSwitcher, permissions: permissions)
+        self.appMoveStrategy = moveStrategies == nil
+            ? ProcessAssignmentStrategy(assigner: SystemProcessSpaceAssigner(api: api), source: self.source)
+            : appMoveStrategy
         updateMoveStatus()
         NativeCapabilities.logStatus(capabilities, api: api, profile: versionProfile)
     }
@@ -244,6 +252,8 @@ internal class NativeManager: TilingManagerProtocol {
                     driver: SystemWindowDragDriver(api: api, focuser: focuser, source: source, permissions: permissions),
                     source: source, switcher: switcher,
                     timing: profile.dragTiming, heldSwitchOrder: profile.heldSwitchOrder)
+            case .processAssignment:
+                return ProcessAssignmentStrategy(assigner: SystemProcessSpaceAssigner(api: api), source: source)
             }
         }
     }
@@ -565,8 +575,8 @@ internal class NativeManager: TilingManagerProtocol {
     }
 
     /// Validates the target, then tries the move strategies in order until the windows arrived.
-    /// Reads the windows again, as an earlier move may have changed where they are. With `follow`,
-    /// the target space is shown afterwards.
+    /// Reads the windows again, as an earlier move may have changed where they are. When the windows are all windows of
+    /// one app, the app move strategy comes first. With `follow`, the target space is shown afterwards.
     private func performMove(windowIDs: [Int], toSpace spaceId: Int, follow: Bool) async throws -> [Int: WindowMoveResult] {
         let current = await snapshotOffMainThread()
         let windows = current.windows.filter { windowIDs.contains($0.id) }
@@ -591,7 +601,11 @@ internal class NativeManager: TilingManagerProtocol {
         var pending = windows.filter { $0.space != spaceId }
         var lastError: Error?
 
-        for strategy in moveStrategies where !pending.isEmpty && failedMoveStrategies[strategy.kind] == nil {
+        let appWindowIDs = Set(current.windows.filter { $0.pid == windows[0].pid }.map(\.id))
+        let wholeApp = Set(windows.map(\.pid)).count == 1 && appWindowIDs == Set(windows.map(\.id))
+        let strategies = (wholeApp ? [appMoveStrategy].compactMap { $0 } : []) + moveStrategies
+
+        for strategy in strategies where !pending.isEmpty && failedMoveStrategies[strategy.kind] == nil {
             guard strategy.unavailability() == nil else { continue }
             var windowWasTheProblem = false
             do {
@@ -619,8 +633,10 @@ internal class NativeManager: TilingManagerProtocol {
             }
         }
 
+        let desktop = desktopName(of: listedTarget)
         for window in pending {
-            results[window.id] = .failed("The system did not move window \(window.id) to space \(spaceId)")
+            Self.moveLogger.info("window \(window.id, privacy: .public) did not move to space \(spaceId, privacy: .public) (\(desktop, privacy: .public))")
+            results[window.id] = .failed("The system did not move window \(window.id) to \(desktop)")
         }
         invalidateSnapshot()
         // Strategies that never showed the target (the bridged operation) leave the switch to us
@@ -632,6 +648,13 @@ internal class NativeManager: TilingManagerProtocol {
         // The windows moved, but cleanup (switching back) failed: tell the caller
         if pending.isEmpty, let lastError { throw lastError }
         return results
+    }
+
+    /// The target as the user sees it in Mission Control: "desktop 2", with the display when there are several
+    private func desktopName(of space: ListedSpace) -> String {
+        let desktop = space.displayLocalIndex.map { "desktop \($0)" } ?? "a full-screen space"
+        let displays = Set(listedSpaces.map(\.displayIdentifier))
+        return displays.count > 1 ? "\(desktop) on display \(space.space.display)" : desktop
     }
 
     /// Asks where the windows are until all arrived on the space or the verification time is up.
@@ -710,10 +733,11 @@ internal class NativeManager: TilingManagerProtocol {
     // MARK: - Move strategy state
 
     private static let capabilityLogger = Logger(subsystem: "com.quantor.TilingBud", category: "capabilities")
+    private static let moveLogger = Logger(subsystem: "com.quantor.TilingBud", category: "move")
 
     private func markVerified(_ kind: WindowMoveStrategyKind) {
-        guard verifiedMoveStrategy != kind else { return }
-        verifiedMoveStrategy = kind
+        guard !verifiedMoveStrategies.contains(kind) else { return }
+        verifiedMoveStrategies.insert(kind)
         failedMoveStrategies[kind] = nil
         Self.capabilityLogger.info("windowMove: \(kind.code.rawValue, privacy: .public) verified on macOS \(MacOSVersion.current.description, privacy: .public), SIP \(SystemIntegrity.current.description, privacy: .public)")
         updateMoveStatus()
@@ -726,7 +750,7 @@ internal class NativeManager: TilingManagerProtocol {
             $0.kind != kind && failedMoveStrategies[$0.kind] == nil && $0.unavailability() == nil
         }
         // Dropping the last usable strategy would only switch the feature off for the session
-        guard verifiedMoveStrategy != kind, otherCandidates else {
+        guard !verifiedMoveStrategies.contains(kind), otherCandidates else {
             Self.capabilityLogger.info("windowMove: \(kind.code.rawValue, privacy: .public) stays in use after a failed move (verified earlier or no other strategy left): \(observed, privacy: .public)")
             return
         }
@@ -768,7 +792,7 @@ internal class NativeManager: TilingManagerProtocol {
             } else {
                 capabilities[.windowMove] = .available(
                     mechanism: strategy.kind.code,
-                    verification: verifiedMoveStrategy == strategy.kind ? .verified : .unverified)
+                    verification: verifiedMoveStrategies.contains(strategy.kind) ? .verified : .unverified)
                 return
             }
         }

@@ -32,3 +32,24 @@ nonisolated struct SystemWindowMover: WindowMoving {
         api.performBridgedMove(windowIDs: windowIDs, toSpaceID: spaceID)
     }
 }
+
+/// Assigns an app to a space. A protocol so the process assignment can be tested without moving real windows.
+nonisolated protocol ProcessSpaceAssigning {
+    /// Whether the system offers the assignment
+    var isSupported: Bool { get }
+
+    /// Assigns every window of the process to the space; space 0 releases the assignment.
+    ///
+    /// - Returns: The system's result code (0 on success), nil if the call could not be made
+    func assign(pid: Int, toSpace spaceID: Int) -> Int32?
+}
+
+nonisolated struct SystemProcessSpaceAssigner: ProcessSpaceAssigning {
+    let api: SkyLightAPI
+
+    var isSupported: Bool { api.processAssignToSpace != nil && api.mainConnectionID != nil }
+
+    func assign(pid: Int, toSpace spaceID: Int) -> Int32? {
+        api.assignProcess(pid: pid, toSpace: spaceID)
+    }
+}

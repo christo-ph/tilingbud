@@ -48,6 +48,8 @@ nonisolated enum DiagnosticCode: String, CaseIterable {
     case moveBridged = "move.bridged"
     /// The window held at its title bar while "Move left/right a space" switches
     case moveDrag = "move.drag"
+    /// All windows of an app moved with `SLSProcessAssignToSpace` and the assignment released with space 0
+    case moveProcessAssignment = "move.process-assignment"
     /// Frames set through Accessibility and read back
     case tilingAXFrames = "tiling.ax-frames"
     /// `SLSProcessAssignToAllSpaces` / `SLSProcessAssignToSpace` per application

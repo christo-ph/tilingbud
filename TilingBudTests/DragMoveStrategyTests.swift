@@ -28,8 +28,18 @@ private final class Desktop: WindowServerSource {
     var tabs: ClosedRange<CGFloat>?
     /// Whether a held window goes along when the space changes
     var heldWindowFollows = true
+    /// Distance the pointer has to drag before the app moves the window; from then on it follows the
+    /// pointer's moves, so the first points are lost (Electron apps that draw their own title bar)
+    var dragThreshold: CGFloat = 0
+    /// Whether the app moves the window only two pauses after the pointer (VS Code)
+    var followsLate = false
+    private var lateMoves: [(window: Int, frame: CGRect, pauses: Int)] = []
     /// Space the held window was picked up on
     private var pickedUpOn: Int?
+    /// Where the press was, the window's origin then, and the pointer when the window started to follow
+    private var pressPoint: CGPoint?
+    private var originAtPress: CGPoint?
+    private var followsFrom: CGPoint?
 
     func displaySpaces() -> [[String: Any]]? {
         [["Display Identifier": "D1", "Current Space": ["id64": shown, "type": 0],
@@ -60,6 +70,13 @@ private final class Desktop: WindowServerSource {
         shown = order[next]
     }
 
+    /// A pause passed: late moves of the window take effect after their second one
+    func timePasses() {
+        lateMoves = lateMoves.map { ($0.window, $0.frame, $0.pauses + 1) }
+        for move in lateMoves where move.pauses >= 2 { frames[move.window] = move.frame }
+        lateMoves.removeAll { $0.pauses >= 2 }
+    }
+
     func mouse(_ type: CGEventType, at point: CGPoint) {
         switch type {
         case .leftMouseDown:
@@ -70,10 +87,15 @@ private final class Desktop: WindowServerSource {
             if let tabs, tabs.contains(point.x) { return }
             held = hit?.key
             pickedUpOn = shown
+            pressPoint = point
+            originAtPress = hit?.value.origin
+            followsFrom = dragThreshold == 0 ? point : nil
         case .leftMouseDragged:
-            if let held, var frame = frames[held] {
-                frame.origin.x = point.x - 200   // the grab point is the middle of the title bar
-                frames[held] = frame
+            guard let held, var frame = frames[held], let pressPoint, let originAtPress else { break }
+            if followsFrom == nil, hypot(point.x - pressPoint.x, point.y - pressPoint.y) >= dragThreshold { followsFrom = point }
+            if let followsFrom {
+                frame.origin = CGPoint(x: originAtPress.x + point.x - followsFrom.x, y: originAtPress.y + point.y - followsFrom.y)
+                if followsLate { lateMoves.append((held, frame, 0)) } else { frames[held] = frame }
             }
         case .leftMouseUp:
             if let held, heldWindowFollows, shown != pickedUpOn { windowSpaces[held] = [shown] }
@@ -98,6 +120,8 @@ private final class FakeDragDriver: WindowDragDriving {
     var mouseDowns = 0
     var pressPoints: [CGPoint] = []
     var buttonsMaxX: CGFloat?
+    /// Roles Accessibility reports at a point, innermost first; nil: no answer
+    var rolesAt: (CGPoint) -> [String]? = { _ in ["AXWindow"] }
     /// Number of checks that still report a held modifier key
     var modifierChecksHeld = 0
     var modifierDownDuringPress = false
@@ -114,6 +138,7 @@ private final class FakeDragDriver: WindowDragDriving {
     func titleBarButtonsMaxX(of window: Window) -> CGFloat? { buttonsMaxX }
     var minimizeButton: CGRect?
     func minimizeButtonFrame(of window: Window) -> CGRect? { minimizeButton }
+    func roles(at point: CGPoint, pid: Int) -> [String]? { rolesAt(point) }
     func modifierKeysHeld() -> Bool {
         guard modifierChecksHeld > 0 else { return false }
         modifierChecksHeld -= 1
@@ -151,6 +176,7 @@ private final class FakeDragDriver: WindowDragDriving {
     }
     func pause(_ duration: Duration) async {
         log.append("pause \(duration.components.attoseconds / 1_000_000_000_000_000)")
+        desktop.timePasses()
         await Task.yield()
     }
 }
@@ -393,5 +419,125 @@ final class DragMoveStrategyTests: XCTestCase {
     func testDeclaresAccessibilityAndBothShortcuts() {
         XCTAssertEqual(Set(makeStrategy().requirements),
                        [.permission(.accessibility), .systemShortcut(id: 79), .systemShortcut(id: 81)])
+    }
+    // MARK: - Apps that draw their own title bar (VS Code: 35 pt high, buttons at +9 to +25)
+
+    private let vsCodeFrame = CGRect(x: 100, y: 100, width: 400, height: 300)
+    private let vsCodeMinimize = CGRect(x: 128, y: 109, width: 16, height: 16)
+
+    /// The Quick Access button in the middle of the title bar, its icon inside it
+    private static func vsCodeRoles(_ point: CGPoint) -> [String]? {
+        (250...350).contains(point.x)
+            ? ["AXImage", "AXButton", "AXGroup", "AXWebArea", "AXGroup", "AXWindow"]
+            : ["AXGroup", "AXWebArea", "AXGroup", "AXWindow"]
+    }
+
+    func testGrabDragsFarEnoughForAnAppThatStartsTheDragItself() async throws {
+        XCTAssertGreaterThanOrEqual(DragTiming.standard.grabSteps, 12, "Electron windows follow only after about 10 pt")
+        let strategy = makeStrategy()
+        desktop.dragThreshold = 10
+        try await strategy.move([window(10)], to: target(4), spaces: desktop.listed, returnToOrigin: true)
+        XCTAssertEqual(desktop.windowSpaces[10], [4])
+    }
+
+    func testSixDragEventsDoNotTakeAnAppThatStartsTheDragItself() async throws {
+        _ = makeStrategy()
+        desktop.dragThreshold = 10
+        var timing = DragTiming.standard
+        timing.grabSteps = 6
+        let held = try await WindowGrip(driver: driver, timing: timing).take(window(10))
+        XCTAssertFalse(held)
+    }
+
+    func testReleaseReportsAWindowLeftOffByAnAppThatStartsTheDragItself() async throws {
+        _ = makeStrategy()
+        desktop.dragThreshold = 10
+        let grip = WindowGrip(driver: driver, timing: .standard)
+        let taken = try await grip.take(window(10))
+        XCTAssertTrue(taken)
+        let back = await grip.release()
+        XCTAssertFalse(back, "the first 10 pt were lost: the window is 10 pt left of where it was taken")
+        XCTAssertEqual(desktop.frames[10]?.minX, 90)
+    }
+
+    func testReleaseWaitsForAWindowThatFollowsLate() async throws {
+        _ = makeStrategy()
+        desktop.followsLate = true
+        let grip = WindowGrip(driver: driver, timing: .standard)
+        let taken = try await grip.take(window(10))
+        XCTAssertTrue(taken)
+        let back = await grip.release()
+        XCTAssertTrue(back, "checked once the window stopped, not while it was still on its way back")
+        XCTAssertEqual(desktop.frames[10]?.minX, 100)
+    }
+
+    func testReleaseOfAWindowThatStayedInPlace() async throws {
+        _ = makeStrategy()
+        let grip = WindowGrip(driver: driver, timing: .standard)
+        let taken = try await grip.take(window(10))
+        XCTAssertTrue(taken)
+        let before = driver.log.count
+        let back = await grip.release()
+        XCTAssertTrue(back)
+        XCTAssertEqual(driver.log[before...].filter { $0 == "dragged" }.count, 1)
+    }
+
+    func testTallTitleBarAddsAPointAtTheButtonRow() {
+        let points = WindowGrip.gripPoints(frame: vsCodeFrame, buttonsMaxX: 168, minimizeButton: vsCodeMinimize)
+        XCTAssertEqual(points, [CGPoint(x: 136, y: 105), CGPoint(x: 182, y: 112), CGPoint(x: 182, y: 117), CGPoint(x: 300, y: 112)])
+    }
+
+    func testStandardTitleBarAddsNoPointAtTheButtonRow() {
+        let standard = CGRect(x: 126, y: 106, width: 14, height: 14)   // 28 pt title bar, buttons at +6 to +20
+        let points = WindowGrip.gripPoints(frame: vsCodeFrame, buttonsMaxX: 170, minimizeButton: standard)
+        XCTAssertEqual(points.map(\.x), [133, 184, 300])
+    }
+
+    func testPointsOverControlsAreNeverPressed() async throws {
+        let strategy = makeStrategy()
+        driver.buttonsMaxX = 168
+        driver.minimizeButton = vsCodeMinimize
+        driver.rolesAt = Self.vsCodeRoles
+        desktop.tabs = 120...200   // the points left of the Quick Access button do not hold
+        do {
+            try await strategy.move([window(10)], to: target(4), spaces: desktop.listed, returnToOrigin: true)
+            XCTFail("expected a failure")
+        } catch is WindowNotMovableError {}
+        XCTAssertFalse(driver.pressPoints.contains { (250...350).contains($0.x) }, "the Quick Access button was clicked")
+        XCTAssertEqual(Set(driver.pressPoints.map(\.x)), [136, 182])
+    }
+
+    func testVSCodeWindowIsTakenAboveTheMinimizeButton() async throws {
+        let strategy = makeStrategy()
+        driver.buttonsMaxX = 168
+        driver.minimizeButton = vsCodeMinimize
+        driver.rolesAt = Self.vsCodeRoles
+        desktop.dragThreshold = 10
+        try await strategy.move([window(10)], to: target(4), spaces: desktop.listed, returnToOrigin: true)
+        XCTAssertEqual(desktop.windowSpaces[10], [4])
+        XCTAssertEqual(driver.pressPoints.first, CGPoint(x: 136, y: 105), "above the minimize button")
+    }
+
+    func testWindowWithOnlyControlsAtItsGripPointsFailsWithoutPressing() async throws {
+        let strategy = makeStrategy()
+        driver.rolesAt = { _ in ["AXButton", "AXToolbar", "AXWindow"] }
+        do {
+            try await strategy.move([window(10)], to: target(4), spaces: desktop.listed, returnToOrigin: true)
+            XCTFail("expected a failure")
+        } catch let error as WindowNotMovableError {
+            XCTAssertTrue(error.reason.contains("controls"), error.reason)
+        }
+        XCTAssertEqual(driver.mouseDowns, 0)
+        XCTAssertEqual(desktop.shown, 1)
+    }
+
+    func testControlRoles() {
+        for control in ["AXButton", "AXCheckBox", "AXTextField", "AXPopUpButton", "AXMenuButton", "AXSearchField"] {
+            XCTAssertTrue(WindowGrip.isOverControl([control, "AXWindow"]), control)
+        }
+        XCTAssertTrue(WindowGrip.isOverControl(["AXImage", "AXButton", "AXToolbar", "AXWindow"]), "inside a toolbar button")
+        XCTAssertFalse(WindowGrip.isOverControl(["AXToolbar", "AXWindow"]), "free toolbar space drags the window")
+        XCTAssertFalse(WindowGrip.isOverControl(["AXWindow"]))
+        XCTAssertFalse(WindowGrip.isOverControl(nil), "no answer: the press shows whether the window follows")
     }
 }

@@ -238,6 +238,29 @@ nonisolated enum AXWindowAccess {
         AXUIElementPerformAction(element, kAXRaiseAction as CFString) == .success
     }
 
+    /// Longest walk from an element up to its window
+    static let roleChainLimit = 12
+
+    /// Roles of the app's element at a point (top-left origin) and of its parents up to the window,
+    /// innermost first. Nil for this app's own process or when the app does not answer within the
+    /// process's messaging timeout.
+    static func roleChain(at point: CGPoint, pid: Int) -> [String]? {
+        guard pid != Int(ProcessInfo.processInfo.processIdentifier) else { return nil }
+        let app = AXUIElementCreateApplication(pid_t(pid))
+        AXUIElementSetMessagingTimeout(app, processMessagingTimeout)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+              var element = hit else { return nil }
+        var roles: [String] = []
+        for _ in 0..<roleChainLimit {
+            let role: String? = attribute(kAXRoleAttribute, of: element)
+            roles.append(role ?? "")
+            guard role != kAXWindowRole, let parent: AXUIElement = attribute(kAXParentAttribute, of: element) else { break }
+            element = parent
+        }
+        return roles
+    }
+
     /// ID of the app's focused window, nil if it has none or it cannot be read.
     ///
     /// - Parameter timeout: Longest wait for the app, in seconds; nil keeps the process default

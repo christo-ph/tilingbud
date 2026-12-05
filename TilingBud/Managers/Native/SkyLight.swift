@@ -306,6 +306,14 @@ nonisolated extension SkyLightAPI {
         return flags & Self.appNotRespondingFlag != 0
     }
 
+    /// Assigns every window of a process to a space (`SLSProcessAssignToSpace`); space 0 releases the assignment and
+    /// leaves the windows where they are. The window server's result code (0 on success), nil if the function or the
+    /// connection is missing.
+    func assignProcess(pid: Int, toSpace spaceID: Int) -> Int32? {
+        guard let connection = mainConnectionID?(), connection != 0, let assign = processAssignToSpace else { return nil }
+        return assign(connection, Int32(pid), UInt64(spaceID))
+    }
+
     /// Puts windows of this process on a space; `SLSMoveWindowsToManagedSpace` moves only the calling
     /// process's own windows. Does nothing if the function is missing.
     func moveOwnWindows(_ windowNumbers: [Int], toSpace spaceID: Int) {

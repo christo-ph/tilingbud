@@ -12825,6 +12825,16 @@
         }
       }
     },
+    "Window %lld has only controls where its title bar could be dragged" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fenster %lld hat nur Bedienelemente, wo seine Titelleiste gezogen werden könnte"
+          }
+        }
+      }
+    },
     "Window %lld is on all spaces" : {
       "localizations" : {
         "de" : {

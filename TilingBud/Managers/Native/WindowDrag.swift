@@ -42,6 +42,10 @@ protocol WindowDragDriving {
     /// Frame of the minimize button (top-left origin), nil if the window has none
     func minimizeButtonFrame(of window: Window) -> CGRect?
 
+    /// Roles of the app's element at a point (top-left origin) and of its parents up to the window,
+    /// innermost first; nil if Accessibility does not answer
+    func roles(at point: CGPoint, pid: Int) -> [String]?
+
     /// Whether the user still holds a modifier key (e.g. of the shortcut that started the move);
     /// a mouse-down with Control held is a secondary click
     func modifierKeysHeld() -> Bool
@@ -75,8 +79,10 @@ nonisolated struct DragTiming: Equatable {
     var press: Duration = .milliseconds(50)
     /// Between two drag events
     var dragInterval: Duration = .milliseconds(12)
-    /// Drag events of 1 pt that take hold of the window
-    var grabSteps = 6
+    /// Drag events of 1 pt that take hold of the window. Apps that draw their own title bar
+    /// (Electron: VS Code, Cursor) start the drag themselves only after about 10 pt
+    // macos-behavior: drag-move-during-switch
+    var grabSteps = 12
     /// Held still after a space switch is reported: the report comes when the animation starts, and a
     /// window let go before it ends stays behind (Amethyst holds 400 ms)
     var afterSwitch: Duration = .milliseconds(400)
@@ -125,11 +131,33 @@ final class WindowGrip {
     /// windows whose middle holds tabs or an address field (Safari, browsers)
     static let gapAfterButtons: CGFloat = 14
 
+    /// Height of a standard title bar; a window whose buttons sit lower draws its own, higher one
+    static let standardTitleBarHeight: CGFloat = 28
+
+    /// How far the window may be off where it was taken when it is let go
+    static let releaseTolerance: CGFloat = 2
+
+    /// Frame reads, one poll interval apart, until a window that follows the pointer late has stopped
+    static let settleChecks = 12
+
+    /// Reads in a row without a change after which the window counts as stopped; one is not enough
+    /// for an app that has not started to move it yet
+    static let settledReads = 2
+
+    /// Roles of controls that take a press themselves instead of dragging the window; a point over
+    /// one of them, or over an element inside one, is no grab point
+    static let controlRoles: Set<String> = [
+        kAXButtonRole, kAXCheckBoxRole, kAXTextFieldRole, kAXPopUpButtonRole, kAXMenuButtonRole, "AXSearchField"
+    ]
+
     private let driver: WindowDragDriving
     private let timing: DragTiming
 
     /// Where the window was taken, nil while nothing is held
     private(set) var point: CGPoint?
+
+    /// The held window and its frame before it was taken
+    private var held: (window: Window, frame: CGRect)?
 
     init(driver: WindowDragDriving, timing: DragTiming) {
         self.driver = driver
@@ -137,7 +165,9 @@ final class WindowGrip {
     }
 
     /// Where to press, in order: the strip above the minimize button (plain title bar even in windows
-    /// with a toolbar, as Amethyst grabs), right of the title bar buttons, the middle of the title bar.
+    /// with a toolbar, as Amethyst grabs), right of the title bar buttons, right of them at the height
+    /// of the buttons in a title bar higher than the standard one (VS Code: 35 pt), the middle of the
+    /// title bar.
     static func gripPoints(frame: CGRect, buttonsMaxX: CGFloat?, minimizeButton: CGRect? = nil) -> [CGPoint] {
         var points: [CGPoint] = []
         if let minimizeButton, minimizeButton.minY > frame.minY, frame.contains(CGPoint(x: minimizeButton.midX, y: minimizeButton.minY)) {
@@ -147,9 +177,20 @@ final class WindowGrip {
         let y = frame.minY + titleBarOffset
         if let buttonsMaxX, buttonsMaxX > frame.minX, buttonsMaxX + gapAfterButtons < frame.maxX - gapAfterButtons {
             points.append(CGPoint(x: buttonsMaxX + gapAfterButtons, y: y))
+            // The buttons sit in the middle of the title bar, so it is twice as high as their middle is low
+            if let minimizeButton, 2 * (minimizeButton.midY - frame.minY) > standardTitleBarHeight, minimizeButton.midY != y {
+                points.append(CGPoint(x: buttonsMaxX + gapAfterButtons, y: minimizeButton.midY))
+            }
         }
         points.append(CGPoint(x: frame.midX, y: y))
         return points
+    }
+
+    /// Whether a press at a point with these roles (innermost first) goes to a control. Unknown roles
+    /// (Accessibility did not answer) count as free: the press then shows whether the window follows.
+    static func isOverControl(_ roles: [String]?) -> Bool {
+        guard let roles else { return false }
+        return roles.contains { controlRoles.contains($0) }
     }
 
     /// Presses on the title bar, trying each grab point until the window follows.
@@ -160,11 +201,17 @@ final class WindowGrip {
         guard let frame = driver.frame(of: window), frame.height >= Self.minimumHeight else {
             throw TilingManagerError.operationFailed("Window \(window.id) has no title bar that can be dragged")
         }
-        let points = Self.gripPoints(frame: frame, buttonsMaxX: driver.titleBarButtonsMaxX(of: window),
-                                     minimizeButton: driver.minimizeButtonFrame(of: window))
+        let candidates = Self.gripPoints(frame: frame, buttonsMaxX: driver.titleBarButtonsMaxX(of: window),
+                                         minimizeButton: driver.minimizeButtonFrame(of: window))
+        // A press on a button of the title bar (VS Code's Quick Access in the middle) clicks it
+        let points = candidates.filter { !Self.isOverControl(driver.roles(at: $0, pid: window.pid)) }
+        guard !points.isEmpty else {
+            throw TilingManagerError.operationFailed("Window \(window.id) has only controls where its title bar could be dragged")
+        }
         for grip in points {
             if await press(window, at: grip, startFrame: frame) {
                 point = grip
+                held = (window, frame)
                 return true
             }
         }
@@ -177,13 +224,41 @@ final class WindowGrip {
         await waitUntil(timeout, polling: timing.pollInterval, driver: driver, condition)
     }
 
-    /// Releases the window where it was taken, so its frame stays the same.
-    func release() async {
-        guard let point else { return }
+    /// Releases the window where it was taken, so its frame stays the same, and checks before the
+    /// release (afterwards the layout may arrange it) that it is back. An app that starts the drag
+    /// itself after a few points (VS Code, also Finder by 4-5 pt) leaves the window that far off; one
+    /// more drag event by the difference moved it further off (27.3, 2026-12-05), so it is only reported.
+    ///
+    /// - Returns: False if the window was more than `releaseTolerance` off its frame before the grab
+    @discardableResult
+    func release() async -> Bool {
+        guard let point else { return true }
         driver.postMouse(.leftMouseDragged, at: point)
         await driver.pause(timing.beforeRelease)
+        var isBack = true
+        // macos-behavior: drag-move-during-switch
+        if let held, let now = await settledFrame(of: held.window) {
+            isBack = abs(now.minX - held.frame.minX) <= Self.releaseTolerance && abs(now.minY - held.frame.minY) <= Self.releaseTolerance
+        }
         driver.postMouse(.leftMouseUp, at: point)
         self.point = nil
+        held = nil
+        return isBack
+    }
+
+    /// The window's frame once it stopped moving: an app that drags the window itself follows the
+    /// pointer late (VS Code was still on its way 30 ms after the last event)
+    private func settledFrame(of window: Window) async -> CGRect? {
+        var last = driver.frame(of: window)
+        var unchanged = 0
+        for _ in 0..<Self.settleChecks {
+            await driver.pause(timing.pollInterval)
+            let now = driver.frame(of: window)
+            unchanged = now == last ? unchanged + 1 : 0
+            if unchanged == Self.settledReads { return now }
+            last = now
+        }
+        return last
     }
 
     /// Presses and drags a little; true if the window moved without changing its size (a changed
@@ -292,6 +367,10 @@ struct SystemWindowDragDriver: WindowDragDriving {
               let origin = AXWindowAccess.point(kAXPositionAttribute, of: button),
               let size = AXWindowAccess.size(kAXSizeAttribute, of: button) else { return nil }
         return CGRect(origin: origin, size: size)
+    }
+
+    func roles(at point: CGPoint, pid: Int) -> [String]? {
+        AXWindowAccess.roleChain(at: point, pid: pid)
     }
 
     func titleBarButtonsMaxX(of window: Window) -> CGFloat? {

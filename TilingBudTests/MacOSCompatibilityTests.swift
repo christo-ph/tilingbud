@@ -35,7 +35,16 @@ final class MacOSCompatibilityTests: XCTestCase {
             [.bridgedOperation, .dragDuringSwitch], "the bridged operation moves windows on 26.6.2 with SIP on")
         XCTAssertEqual(MacOSVersionProfile.profile(for: MacOSVersion(major: 27, minor: 3)), .standard)
         XCTAssertEqual(MacOSVersionProfile.profile(for: MacOSVersion(major: 31, minor: 4, patch: 1)), .standard)
-        XCTAssertEqual(MacOSVersionProfile.standard.moveStrategyOrder, WindowMoveStrategyKind.allCases)
+    }
+
+    func testTheDragComesFirstFrom27Point3() {
+        let order = { (version: MacOSVersion) in MacOSVersionProfile.profile(for: version).moveStrategyOrder }
+        XCTAssertEqual(order(MacOSVersion(major: 27, minor: 0, patch: 1)), [.bridgedOperation, .dragDuringSwitch])
+        XCTAssertEqual(order(MacOSVersion(major: 27, minor: 2, patch: 1)), [.bridgedOperation, .dragDuringSwitch])
+        XCTAssertEqual(order(MacOSVersion(major: 27, minor: 3)), [.dragDuringSwitch, .bridgedOperation],
+                       "27.3 rejects the bridged move from other apps")
+        XCTAssertEqual(order(MacOSVersion(major: 28, minor: 0)), [.dragDuringSwitch, .bridgedOperation],
+                       "a future version as the newest known")
     }
 
     func testProfilesCarryTheSwipePayloadAndDragParameters() {
@@ -77,9 +86,9 @@ final class MacOSCompatibilityTests: XCTestCase {
         XCTAssertEqual(list(MacOSVersion(major: 28, minor: 0)), .systemAndAppProtectionOverride, "a future version as the newest known")
     }
 
-    func testTheRangeUpTo27Point2DiffersFromTheDefaultOnlyInPermissions() {
+    func testTheRangeUpTo27Point2DiffersFromTheDefaultOnlyInPermissionsAndMoveOrder() {
         let early27 = MacOSVersionProfile.profile(for: MacOSVersion(major: 27, minor: 0, patch: 1))
-        XCTAssertEqual(early27.moveStrategyOrder, MacOSVersionProfile.standard.moveStrategyOrder)
+        XCTAssertEqual(early27.moveStrategyOrder, MacOSVersionProfile.standard.moveStrategyOrder.reversed())
         XCTAssertEqual(early27.swipeCarriesIOHIDPayload, MacOSVersionProfile.standard.swipeCarriesIOHIDPayload)
         XCTAssertEqual(early27.dragTiming, MacOSVersionProfile.standard.dragTiming)
         XCTAssertEqual(early27.heldSwitchOrder, MacOSVersionProfile.standard.heldSwitchOrder)
@@ -87,9 +96,10 @@ final class MacOSCompatibilityTests: XCTestCase {
     }
 
     func testEveryProfileKeepsEveryStrategy() {
-        // A profile only orders strategies; dropping one would decide by version instead of by behavior
+        // A profile only orders strategies; dropping one would decide by version instead of by behavior. The process
+        // assignment moves whole apps and is never part of the order.
         for profile in MacOSVersionProfile.known + [.standard] {
-            XCTAssertEqual(Set(profile.moveStrategyOrder), Set(WindowMoveStrategyKind.allCases), profile.name)
+            XCTAssertEqual(Set(profile.moveStrategyOrder), Set(WindowMoveStrategyKind.singleWindowKinds), profile.name)
         }
     }
 
