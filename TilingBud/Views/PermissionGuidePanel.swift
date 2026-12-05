@@ -42,7 +42,7 @@ final class PermissionGuidePanel {
         guard !monitor.isGranted(permission) else { close(); return }
         let panel = self.panel ?? Self.makePanel()
         self.panel = panel
-        let content = MovableHostingView(rootView: PermissionGuideView(guide: PermissionGuide(permission: permission),
+        let content = NSHostingView(rootView: PermissionGuideView(guide: PermissionGuide(permission: permission),
                                                                   close: { [weak self] in self?.close() }))
         panel.contentView = content
         panel.setContentSize(content.fittingSize)
@@ -106,8 +106,6 @@ final class PermissionGuidePanel {
         panel.hasShadow = false
         panel.level = .floating
         panel.hidesOnDeactivate = false
-        // It may cover the part of System Settings the user needs; the hosting view lets a drag on its background move it
-        panel.isMovableByWindowBackground = true
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle, .fullScreenAuxiliary]
         return panel
@@ -289,9 +287,4 @@ private struct PermissionGuideView: View {
             content()
         }
     }
-}
-
-/// SwiftUI's hosting view keeps mouse downs for itself, so a borderless panel cannot be dragged at its background
-private final class MovableHostingView<Content: View>: NSHostingView<Content> {
-    override var mouseDownCanMoveWindow: Bool { true }
 }
