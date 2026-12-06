@@ -44,6 +44,9 @@ jobs:
           persist-credentials: false
       - name: The tag names a commit on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      # Its notes go into the GitHub release and the update feed (docs/releasing.md)
+      - name: The version has release notes
+        run: test -f "docs/releases/$GITHUB_REF_NAME.md" || { echo "no docs/releases/$GITHUB_REF_NAME.md"; exit 1; }
       # A release needs a full `just live` run of its version on real hardware, recorded in "Release runs"
       - name: The version passed the live tests
         run: |
