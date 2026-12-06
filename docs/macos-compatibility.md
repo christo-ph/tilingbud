@@ -98,6 +98,7 @@ test green or skipped with a reason; one row per macOS build and SIP state.
 | TilingBud | macOS | SIP | Mac | date | result |
 |---|---|---|---|---|---|
 | 1.0.0 | 27.0.1 (26A434) | on | Apple silicon | 2026-11-19 | passed |
+| 1.1.0 | 27.3 (26C5056a) | custom (0x46) | Apple silicon | 2026-12-06 | passed |
 
 ## Window move (`windowMove`)
 
