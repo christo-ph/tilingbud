@@ -180,6 +180,23 @@ nonisolated enum AccessibilityRefusal: Equatable {
         case .notAllowed: "TilingBud may not control this app"
         }
     }
+
+    /// Why its windows float and what helps, for Settings > Apps
+    var text: LocalizedStringResource {
+        switch self {
+        case .refuses: "It does not answer Accessibility, so TilingBud cannot arrange its windows. Restarting the app usually helps."
+        case .notAllowed: "TilingBud may not control this app"
+        }
+    }
+}
+
+/// An app whose windows TilingBud cannot arrange now because it refuses Accessibility, as Settings > Apps lists it
+nonisolated struct RefusingApp: Equatable, Identifiable {
+    let pid: Int
+    let name: String
+    let refusal: AccessibilityRefusal
+
+    var id: Int { pid }
 }
 
 /// A space as the window that saves it shows it
@@ -1855,6 +1872,18 @@ final class LayoutManager: ObservableObject {
     func refusal(of pid: Int) -> AccessibilityRefusal? {
         guard refusingApps.contains(pid) else { return nil }
         return controlLimitedToSomeApps() ? .notAllowed : .refuses
+    }
+
+    /// The apps among these windows' apps that refuse Accessibility now, one per app, ordered by name; an app without
+    /// a window here is left out
+    func refusingAppList(in windows: [Window]) -> [RefusingApp] {
+        var names: [Int: String] = [:]
+        for window in windows where names[window.pid] == nil { names[window.pid] = window.app }
+        return names.compactMap { pid, name in refusal(of: pid).map { RefusingApp(pid: pid, name: name, refusal: $0) } }
+            .sorted { first, second in
+                let order = first.name.localizedStandardCompare(second.name)
+                return order == .orderedSame ? first.pid < second.pid : order == .orderedAscending
+            }
     }
 
     private func refusedRecently(_ pid: Int) -> Bool {

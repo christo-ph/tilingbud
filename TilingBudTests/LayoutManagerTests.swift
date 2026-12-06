@@ -575,6 +575,37 @@ final class LayoutManagerTests: XCTestCase {
         XCTAssertEqual(manager.tree(ofSpace: 1)?.windowIDs, [1], "its window stays unarranged")
     }
 
+    func testTheAppsPageListsEachRefusingAppOnceByNameWithItsReason() async {
+        let manager = makeManager()
+        var limited = false
+        manager.controlLimitedToSomeApps = { limited }
+        manager.refusesAccessibility = { $0 == 7 || $0 == 8 }
+        subroles[2] = ""
+        subroles[3] = ""
+        subroles[4] = ""
+        func refusing(_ id: Int, pid: Int, app: String) -> Window {
+            Window(id: id, pid: pid, app: app, title: "", space: 1, frame: Window.WindowFrame(x: 400, y: 25, w: 300, h: 300),
+                   hasFocus: false, state: .shown, isSticky: false)
+        }
+        let windows = [window(1, x: 0, focus: true), refusing(2, pid: 8, app: "Safari"),
+                       refusing(3, pid: 7, app: "Ledger Pro"), refusing(4, pid: 7, app: "Ledger Pro")]
+        XCTAssertEqual(manager.refusingAppList(in: windows), [], "nothing before the check")
+        await run(manager, windows)
+
+        XCTAssertEqual(manager.refusingAppList(in: windows), [RefusingApp(pid: 7, name: "Ledger Pro", refusal: .refuses),
+                                                              RefusingApp(pid: 8, name: "Safari", refusal: .refuses)])
+        limited = true
+        XCTAssertEqual(manager.refusingAppList(in: windows).map(\.refusal), [.notAllowed, .notAllowed])
+        XCTAssertEqual(manager.refusingAppList(in: windows.filter { $0.pid != 8 }).map(\.name), ["Ledger Pro"],
+                       "an app without a window now is left out")
+    }
+
+    func testTheRefusalReasonOnTheAppsPage() {
+        XCTAssertEqual(String(localized: AccessibilityRefusal.notAllowed.text), "TilingBud may not control this app")
+        XCTAssertEqual(String(localized: AccessibilityRefusal.refuses.text),
+                       "It does not answer Accessibility, so TilingBud cannot arrange its windows. Restarting the app usually helps.")
+    }
+
     // MARK: The window list of each space
 
     func testTheListKeepsItsOrderWhenTheStackingOrderChanges() async {

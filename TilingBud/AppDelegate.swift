@@ -89,6 +89,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// The mouse watched for dragged dividers and windows dropped onto others
     private var dragMonitors: DragMonitors?
     private var permissionObservation: AnyCancellable?
+    /// Opens the requirements window when the grant becomes limited to some apps while TilingBud runs
+    private var limitedGrantObservation: AnyCancellable?
     private var requirementsOverview: RequirementsOverviewController!
     /// The first start's assistant; Settings > General opens it again
     private var setupAssistant: SetupAssistantController!
@@ -165,9 +167,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // what is missing
         if setupAssistant.opensAtLaunch(createdTheConfiguration: configuration.createdTheFile) {
             setupAssistant.show(at: configuration.createdTheFile ? .welcome : .permissions)
-        } else if requirements.requiredMissing {
+        } else if requirements.requiredMissing || requirements.hasLimited {
             requirementsOverview.show()
         }
+        // TilingBud arranges the windows of every app: a grant for some apps only is as urgent as a missing one
+        limitedGrantObservation = PermissionMonitor.shared.$accessibilityScope.removeDuplicates().dropFirst()
+            .receive(on: DispatchQueue.main).sink { [weak self] scope in
+                guard scope == .some, self?.setupAssistant.isOpen == false else { return }
+                requirements.refresh()
+                self?.requirementsOverview.show()
+            }
         requirements.updateCommandLineTool = { [weak self] in self?.installCommandLineTool() }
         requirements.hideDock = { DockState.hide() }
         // A tilingbud of an older TilingBud that this one no longer answers is shown at launch as well
@@ -181,7 +190,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         setUpStatusMenu()
         permissionObservation = requirements.$statuses.sink { [statusMenu] statuses in
-            statusMenu.showsPermissions(statuses.contains { !$0.isMet && $0.isRequired })
+            statusMenu.showsPermissions(statuses.contains { (!$0.isMet && $0.isRequired) || $0.isLimited })
         }
 
         // The item's view, and one per copy of the item on the other menu bars
@@ -830,6 +839,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             arrangeAnyway: { [weak manager = tilingManager, weak store] id in
                 manager?.arrangeAnyway(id)
                 Task { await store?.refresh(force: true) }
+            },
+            refusingApps: { [weak self] in
+                guard let self else { return [] }
+                return layoutManager?.refusingAppList(in: store.snapshot.windows) ?? []
             },
             windowName: { [weak self] id in
                 guard let window = self?.store.snapshot.windows.first(where: { $0.id == id }) else { return String(localized: "Window \(id)") }

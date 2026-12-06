@@ -2242,6 +2242,16 @@
         }
       }
     },
+    "Apps TilingBud Cannot Control" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apps, die TilingBud nicht steuern kann"
+          }
+        }
+      }
+    },
     "Area width" : {
       "localizations" : {
         "de" : {
@@ -5398,6 +5408,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Statt der Abstände für alle Layouts"
+          }
+        }
+      }
+    },
+    "It does not answer Accessibility, so TilingBud cannot arrange its windows. Restarting the app usually helps." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie antwortet nicht auf Bedienungshilfen, daher kann TilingBud ihre Fenster nicht anordnen. Ein Neustart der App hilft meist."
           }
         }
       }
@@ -11682,6 +11702,16 @@
         }
       }
     },
+    "Their windows stay as they are and are not arranged." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ihre Fenster bleiben, wie sie sind, und werden nicht angeordnet."
+          }
+        }
+      }
+    },
     "Theme" : {
       "localizations" : {
         "de" : {
@@ -11928,6 +11958,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TilingBud darf %@ nicht steuern und kann dieses Fenster deshalb nicht anordnen. Wähle für TilingBud in den Systemeinstellungen „Override System Protections“."
+          }
+        }
+      }
+    },
+    "TilingBud may not control this app" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TilingBud darf diese App nicht steuern"
           }
         }
       }

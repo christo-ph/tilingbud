@@ -34,6 +34,8 @@ struct SettingsView: View {
     var unlistedWindows: () -> [UnlistedWindow] = { [] }
     /// Lists and arranges one of them until it closes
     var arrangeAnyway: (Int) -> Void = { _ in }
+    /// The apps whose windows TilingBud cannot arrange because they refuse Accessibility, for Settings > Apps
+    var refusingApps: () -> [RefusingApp] = { [] }
     /// Name of a window by its ID
     var windowName: (Int) -> String = { String(localized: "Window \($0)") }
     /// The socket of the `tilingbud` tool
@@ -179,7 +181,8 @@ struct SettingsView: View {
         case .borders:
             BordersPage(navigation: navigation)
         case .apps:
-            AppsPage(store: store, ruleEngine: ruleEngine, unlistedWindows: unlistedWindows, arrangeAnyway: arrangeAnyway, navigation: navigation)
+            AppsPage(store: store, ruleEngine: ruleEngine, unlistedWindows: unlistedWindows, arrangeAnyway: arrangeAnyway,
+                     refusingApps: refusingApps, navigation: navigation)
         case .shortcuts:
             ShortcutsPage(spaceCount: spaceCount, store: store, navigation: navigation)
         case .signals:
