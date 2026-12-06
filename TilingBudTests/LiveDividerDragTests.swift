@@ -4,9 +4,9 @@
 //  TilingBudTests
 //
 //  Opt in (TEST_RUNNER_TILINGBUD_LIVE_DIVIDER=1): drags the divider between two windows the running TilingBud app
-//  arranges side by side on the shown space, with synthetic mouse events at the left window's right edge, and reads
-//  the frames afterwards: the divider is where it was released and the right window
-//  follows it. Drags back at the end. Writes the result to /tmp/tilingbud_divider_live.txt.
+//  arranges next to each other on the shown space (side by side or one above the other), with synthetic mouse events
+//  just past the first window's edge, and reads the frames afterwards: the divider is where it was released and the
+//  neighbour follows it. Drags back at the end. Writes the result to /tmp/tilingbud_divider_live.txt.
 //
 
 import XCTest
@@ -45,23 +45,78 @@ final class LiveDividerDragTests: XCTestCase {
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
-    /// Presses the left button at a point, moves it by `dx` in steps and releases it
-    private func drag(from start: CGPoint, by dx: CGFloat) async throws {
+    /// The divider of a window, along the axis of the drag: its right edge, or its bottom edge
+    private struct Divider {
+        let vertical: Bool
+
+        func edge(_ frame: CGRect) -> CGFloat { vertical ? frame.maxY : frame.maxX }
+        func start(_ frame: CGRect) -> CGFloat { vertical ? frame.minY : frame.minX }
+        func point(_ along: CGFloat, across: CGFloat) -> CGPoint { vertical ? CGPoint(x: across, y: along) : CGPoint(x: along, y: across) }
+        /// Just past the window's edge: the resize area reaches past it, and the press stays away from the app's own
+        /// controls at the edge (a column divider of Finder's column view, a scroll bar)
+        func grab(_ frame: CGRect) -> CGPoint { point(edge(frame) + 2, across: vertical ? frame.midX : frame.midY) }
+    }
+
+    /// The window's frame from the window server, without a round trip through the command line tool
+    private static func serverFrame(of id: Int) -> CGRect? {
+        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]])?.first,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: bounds)
+    }
+
+    /// Presses the left button just past the divider of a window, moves it by `distance` in steps and releases it
+    /// - Returns: The window's frame at the release, before TilingBud arranges anything
+    private func drag(_ divider: Divider, of id: Int, from frame: CGRect, by distance: CGFloat) async throws -> CGRect? {
         func post(_ type: CGEventType, _ point: CGPoint) {
             CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
         }
+        let start = divider.grab(frame)
+        let across = divider.vertical ? start.x : start.y
+        let along = divider.vertical ? start.y : start.x
+        let end = divider.point(along + distance, across: across)
         post(.mouseMoved, start)
         try await Task.sleep(for: .milliseconds(150))
         post(.leftMouseDown, start)
         try await Task.sleep(for: .milliseconds(150))
         let steps = 12
         for step in 1...steps {
-            post(.leftMouseDragged, CGPoint(x: start.x + dx * CGFloat(step) / CGFloat(steps), y: start.y))
+            post(.leftMouseDragged, divider.point(along + distance * CGFloat(step) / CGFloat(steps), across: across))
             try await Task.sleep(for: .milliseconds(30))
         }
+        // The app's live resize trails the pointer by one or two drag events and does not apply the release point
+        // (Font Book stopped 10 pt short of a 120 pt drag in 12 steps, 7 pt short of 120 in 4 steps; a hand on a real
+        // mouse ends with moves of a point or two). Held still at the end, as a hand would, until the edge is there
+        for _ in 0..<10 {
+            if let now = Self.serverFrame(of: id), abs(divider.edge(now) - (divider.edge(frame) + distance)) <= 3 { break }
+            post(.leftMouseDragged, end)
+            try await Task.sleep(for: .milliseconds(50))
+        }
         try await Task.sleep(for: .milliseconds(150))
-        post(.leftMouseUp, CGPoint(x: start.x + dx, y: start.y))
-        try await Task.sleep(for: .milliseconds(1500))
+        let released = Self.serverFrame(of: id)
+        post(.leftMouseUp, end)
+        try await waitUntilStill()
+        return released
+    }
+
+    /// Waits until the arranged windows have kept their frames for a second. The pass after the release places the
+    /// windows at once, but a neighbour with a minimum size is asked twice before the layout keeps it (1.7 s after the
+    /// release with Font Book): a fixed wait read the frames before that, and the drag back grabbed the old edge
+    private func waitUntilStill() async throws {
+        let ids = try query("--windows").compactMap { $0["id"] as? Int }
+        var last: [CGRect?] = []
+        var stillSince = ContinuousClock.now
+        let deadline = ContinuousClock.now + .seconds(6)
+        try await Task.sleep(for: .milliseconds(300))
+        while ContinuousClock.now < deadline {
+            let frames = ids.map(Self.serverFrame)
+            if frames != last {
+                last = frames
+                stillSince = .now
+            } else if ContinuousClock.now - stillSince >= .seconds(1) {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     private static func text(_ frame: CGRect?) -> String {
@@ -70,6 +125,7 @@ final class LiveDividerDragTests: XCTestCase {
 
     private struct Arranged {
         let id: Int
+        let app: String
         let frame: CGRect
     }
 
@@ -78,20 +134,38 @@ final class LiveDividerDragTests: XCTestCase {
             guard window["space"] as? Int == space, window["floating"] as? Bool == false,
                   window["state"] as? String == "shown",
                   let id = window["id"] as? Int, let frame = Self.frame(window) else { return nil }
-            return Arranged(id: id, frame: frame)
+            return Arranged(id: id, app: window["app"] as? String ?? "", frame: frame)
         }
     }
 
-    /// Two windows side by side: same top and height, the right one starting just after the left one
-    private static func sideBySide(_ windows: [Arranged]) -> (Arranged, Arranged)? {
-        for left in windows {
-            for right in windows where right.id != left.id {
-                let sameRow = abs(left.frame.minY - right.frame.minY) < 3 && abs(left.frame.height - right.frame.height) < 3
-                let gap = right.frame.minX - left.frame.maxX
-                if sameRow, gap >= 0, gap <= 30 { return (left, right) }
+    /// The app `just live` starts twice for this test. Its windows are dragged first: the drag stays off the user's work,
+    /// and an app of the user can do its own thing (iTerm2 sizes its window in character cells; pressed at its edge
+    /// while another app was active it once did not resize and once went back to its size after the release). Activity
+    /// Monitor takes 740 x 384 pt at least, so 120 pt off half a screen still fits; Font Book takes no less than 532 pt
+    /// in height, and the layout moved the divider of a drag between it and a window above it back to keep that
+    private static let testApps: Set<String> = ["Activity Monitor"]
+
+    /// Two windows next to each other: the second starts just after the first, side by side or one above the other,
+    /// and they overlap across the divider. With three windows `bsp` puts two of them above each other beside the
+    /// third, so no two have the same height
+    private static func neighbours(_ windows: [Arranged]) -> (first: Arranged, second: Arranged, divider: Divider)? {
+        var pairs: [(first: Arranged, second: Arranged, divider: Divider)] = []
+        for first in windows {
+            for second in windows where second.id != first.id {
+                for divider in [Divider(vertical: false), Divider(vertical: true)] {
+                    let gap = divider.start(second.frame) - divider.edge(first.frame)
+                    let overlap = divider.vertical
+                        ? min(first.frame.maxX, second.frame.maxX) - max(first.frame.minX, second.frame.minX)
+                        : min(first.frame.maxY, second.frame.maxY) - max(first.frame.minY, second.frame.minY)
+                    if gap >= 0, gap <= 30, overlap > 100 { pairs.append((first, second, divider)) }
+                }
             }
         }
-        return nil
+        // The test's own windows first, side by side before one above the other
+        func rank(_ pair: (first: Arranged, second: Arranged, divider: Divider)) -> Int {
+            (testApps.contains(pair.first.app) && testApps.contains(pair.second.app) ? 0 : 2) + (pair.divider.vertical ? 1 : 0)
+        }
+        return pairs.min { rank($0) < rank($1) }
     }
 
     func testDraggingADividerMovesTheNeighbour() async throws {
@@ -105,7 +179,7 @@ final class LiveDividerDragTests: XCTestCase {
         let shown = try XCTUnwrap(try query("--spaces").first { $0["focused"] as? Bool == true }?["id"] as? Int)
         // A TilingBud started just before (its first start in a fresh VM) arranges the windows a few seconds later
         var arranged = try arrangedWindows(onSpace: shown)
-        for _ in 0..<20 where Self.sideBySide(arranged) == nil {
+        for _ in 0..<20 where Self.neighbours(arranged) == nil {
             try await Task.sleep(for: .milliseconds(500))
             arranged = try arrangedWindows(onSpace: shown)
         }
@@ -113,27 +187,30 @@ final class LiveDividerDragTests: XCTestCase {
         report.append("windows on the space: " + onSpace.map { window in
             "\(window["app"] as? String ?? "?") \(window["id"] as? Int ?? 0) \(window["floating"] as? Bool == true ? "floating" : "arranged") \(Self.text(Self.frame(window)))"
         }.joined(separator: ", "))
-        let (left, right) = try XCTUnwrap(Self.sideBySide(arranged), "no two arranged windows side by side on the shown space")
-        report.append("before: left \(left.id) \(Self.text(left.frame)), right \(right.id) \(Self.text(right.frame))")
+        let (first, second, divider) = try XCTUnwrap(Self.neighbours(arranged), "no two arranged windows next to each other on the shown space")
+        let side = divider.vertical ? "above" : "left of"
+        report.append("before: \(first.app) \(first.id) \(Self.text(first.frame)) \(side) \(second.app) \(second.id) \(Self.text(second.frame))")
 
-        // The resize area reaches past the window's edge; grabbing just outside it keeps the press away from the app's
-        // own controls at the edge (a column divider of Finder's column view, a scroll bar)
-        let edge = CGPoint(x: left.frame.maxX + 2, y: left.frame.midY)
-        try await drag(from: edge, by: Self.distance)
-        let leftAfter = try frame(of: left.id), rightAfter = try frame(of: right.id)
-        report.append("after dragging \(Int(Self.distance)) pt: left \(Self.text(leftAfter)), right \(Self.text(rightAfter))")
+        let released = try await drag(divider, of: first.id, from: first.frame, by: Self.distance)
+        let firstAfter = try frame(of: first.id), secondAfter = try frame(of: second.id)
+        report.append("after dragging \(Int(Self.distance)) pt: released at \(Self.text(released)), then \(Self.text(firstAfter)), \(Self.text(secondAfter))")
 
         // Back to where the divider was
-        if let leftAfter {
-            try await drag(from: CGPoint(x: leftAfter.maxX + 2, y: leftAfter.midY), by: -Self.distance)
-            let leftBack = try frame(of: left.id), rightBack = try frame(of: right.id)
-            report.append("after dragging back: left \(Self.text(leftBack)), right \(Self.text(rightBack))")
+        if let firstAfter {
+            _ = try await drag(divider, of: first.id, from: firstAfter, by: -Self.distance)
+            let firstBack = try frame(of: first.id), secondBack = try frame(of: second.id)
+            report.append("after dragging back: \(Self.text(firstBack)), \(Self.text(secondBack))")
         }
 
-        let grown = try XCTUnwrap(leftAfter), followed = try XCTUnwrap(rightAfter)
-        // In a tree of more than two windows the dragged split scales the windows on both of its sides, so only the
-        // divider itself is compared: it moved by the drag, and the neighbour starts right after it again
-        XCTAssertEqual(grown.maxX, left.frame.maxX + Self.distance, accuracy: Self.slack, "the dragged edge is where it was released")
-        XCTAssertEqual(followed.minX - grown.maxX, right.frame.minX - left.frame.maxX, accuracy: Self.slack, "the neighbour follows the edge")
+        let atRelease = try XCTUnwrap(released), grown = try XCTUnwrap(firstAfter), followed = try XCTUnwrap(secondAfter)
+        // Where the edge is at the release is the app's choice: iTerm2 sizes its window in character cells and stopped
+        // 13 pt short of a 120 pt drag in every run, whatever the pointer did. So the drag only has to have moved it,
+        // and TilingBud is measured against the release: it keeps the edge there and the neighbour follows. In a tree
+        // of more than two windows the dragged split scales the windows on both of its sides, so only the divider
+        // itself is compared
+        XCTAssertGreaterThan(divider.edge(atRelease) - divider.edge(first.frame), Self.distance / 2, "the drag resized the window")
+        XCTAssertEqual(divider.edge(grown), divider.edge(atRelease), accuracy: Self.slack, "the dragged edge stays where it was released")
+        XCTAssertEqual(divider.start(followed) - divider.edge(grown), divider.start(second.frame) - divider.edge(first.frame),
+                       accuracy: Self.slack, "the neighbour follows the edge")
     }
 }
