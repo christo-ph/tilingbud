@@ -294,6 +294,9 @@ final class LayoutManager: ObservableObject {
         var refusals: [Int: (asked: CGSize, taken: CGSize)] = [:]
         /// Frames placed last, which the windows are expected to have
         var expected: [Int: CGRect] = [:]
+        /// The tree before a window was dropped, until the pass after the drop: a dropped window that turns out not to
+        /// fit (a minimum size learned only then) goes back instead of floating over its neighbours
+        var beforeDrop: (window: Int, tree: LayoutTree)?
         /// Placements in a row after which a window did not keep the frame it was given
         var deviations: [Int: Int] = [:]
         /// Gaps and options of the space's display at the last arrangement
@@ -1436,6 +1439,10 @@ final class LayoutManager: ObservableObject {
             }
             var dropped = layout
             Self.drop(windowID, onto: target, zone: zone, in: &dropped)
+            guard Self.dropFits(in: dropped) else {
+                let dragged = apps[windowID] ?? String(localized: "Window \(windowID)")
+                return DropPreview(area: frame, text: String(localized: "\(dragged) does not fit here"))
+            }
             let after = Self.frames(of: dropped)
             // The window's area and every other window the drop moves or resizes, all where the drop puts them: the
             // place the window leaves changes the target's frame too
@@ -1471,14 +1478,16 @@ final class LayoutManager: ObservableObject {
         return DropPreview(areas: [own] + others)
     }
 
-    /// Where the layout puts the windows of a space, without minimum sizes; a `scroll` row as if its display had no
-    /// neighbours
+    /// Where the layout puts the windows of a space, with the minimum sizes they were found to have (as the placement
+    /// does: without them a preview marked other places than the windows then got); a `scroll` row as if its display
+    /// had no neighbours
     private static func frames(of layout: SpaceLayout) -> [Int: CGRect] {
         if layout.mode == .scroll {
             return layout.row.frames(in: layout.settings.outerGap.inset(layout.area), gap: layout.settings.innerGap,
                                      screen: layout.area, neighbours: [])
         }
-        return layout.tree.solve(in: layout.area, innerGap: layout.settings.innerGap, outerGap: layout.settings.outerGap).frames
+        return layout.tree.solve(in: layout.area, innerGap: layout.settings.innerGap, outerGap: layout.settings.outerGap,
+                                 minimums: layout.minimums).frames
     }
 
     /// The layout with a window that was dragged within its space, not onto another window, moved to where it was let
@@ -1574,8 +1583,15 @@ final class LayoutManager: ObservableObject {
                     let followed = Self.resize(id, edge: edge, by: delta, in: &updated)
                     Self.logger.info("space \(spaceID, privacy: .public): window \(id, privacy: .public) resized at its \(edge.rawValue, privacy: .public) edge by \(Int(delta), privacy: .public) points, \(followed ? "kept" : "nothing follows it", privacy: .public)")
                 } else if !resized, let pointer, let (target, zone) = dropTarget(of: id, at: pointer) {
-                    Self.drop(id, onto: target, zone: zone, in: &updated)
-                    Self.logger.info("space \(spaceID, privacy: .public): window \(id, privacy: .public) dropped onto \(target, privacy: .public) (\(String(describing: zone), privacy: .public))")
+                    var dropped = updated
+                    Self.drop(id, onto: target, zone: zone, in: &dropped)
+                    if Self.dropFits(in: dropped) {
+                        dropped.beforeDrop = (id, updated.tree)
+                        updated = dropped
+                        Self.logger.info("space \(spaceID, privacy: .public): window \(id, privacy: .public) dropped onto \(target, privacy: .public) (\(String(describing: zone), privacy: .public))")
+                    } else {
+                        Self.logger.info("space \(spaceID, privacy: .public): window \(id, privacy: .public) does not fit beside \(target, privacy: .public), back to its place")
+                    }
                 } else if !resized, let pointer, let shifted = Self.shifted(id, to: actual, pointer: pointer, in: updated) {
                     updated = shifted
                     Self.logger.info("space \(spaceID, privacy: .public): window \(id, privacy: .public) moved within its space, its neighbors make room")
@@ -1590,8 +1606,24 @@ final class LayoutManager: ObservableObject {
         schedule()
     }
 
+    /// The least room a dropped window whose minimum size is not known yet is given. Without it a drop into a full
+    /// space asked the window to be 0 points wide: the preview marked nothing for it, and it was then left floating
+    /// over its neighbours.
+    static let smallestDroppedWindow = CGSize(width: 150, height: 100)
+
+    /// Whether every window of a space has room for its known minimum after a drop (`bsp`, `main`). A `scroll` row and
+    /// a `stacked` space always have room.
+    private static func dropFits(in dropped: SpaceLayout) -> Bool {
+        guard dropped.mode != .scroll, dropped.mode != .stacked else { return true }
+        return dropped.tree.solve(in: dropped.area, innerGap: dropped.settings.innerGap, outerGap: dropped.settings.outerGap,
+                                  minimums: dropped.minimums).overflow.isEmpty
+    }
+
     /// Inserts a dropped window by its zone: exchange with the target, or split the target on that side (`bsp`)
     private static func drop(_ windowID: Int, onto target: Int, zone: DropZone, in layout: inout SpaceLayout) {
+        let known = layout.minimums[windowID] ?? .zero
+        layout.minimums[windowID] = CGSize(width: max(known.width, smallestDroppedWindow.width),
+                                           height: max(known.height, smallestDroppedWindow.height))
         switch (layout.mode, zone) {
         case (.bsp, .side(let side)):
             layout.tree.warp(windowID, onto: target, side: side, in: layout.area)
@@ -2282,6 +2314,10 @@ final class LayoutManager: ObservableObject {
         }
 
         var reports: [LayoutReport] = []
+        /// Whether the windows took their places (or there was nothing to place) before the passes ran out
+        var settled = false
+        /// Whether a drop was undone in this pass: its windows go back in the next pass if this one runs out
+        var undone = false
         // A window that took a larger size is asked once more; a corrective pass follows a learned minimum
         for _ in 0..<3 {
             var solution: LayoutSolution
@@ -2297,6 +2333,13 @@ final class LayoutManager: ObservableObject {
             case .off, .bsp, .main:
                 solution = layout.tree.solve(in: area, innerGap: settings.innerGap, outerGap: settings.outerGap,
                                              minimums: layout.minimums)
+            }
+            if let undo = layout.beforeDrop, !solution.overflow.isEmpty {
+                Self.logger.info("space \(space.id, privacy: .public): window \(undo.window, privacy: .public) does not fit where it was dropped, back to its place")
+                layout.tree = undo.tree
+                layout.beforeDrop = nil
+                undone = true
+                continue
             }
             reports = solution.overflow.map { LayoutReport(windowID: $0, spaceID: space.id, reason: .doesNotFit) }
             // A zoomed window covers more than its place; the tree and the other windows stay as they are
@@ -2327,7 +2370,10 @@ final class LayoutManager: ObservableObject {
                 guard let actual = currentFrame(id) else { return false }
                 return !Self.fits(actual, asked: frame)
             }
-            guard !changed.isEmpty else { break }
+            guard !changed.isEmpty else {
+                settled = true
+                break
+            }
             Self.logger.info("space \(space.id, privacy: .public): placing \(changed.keys.sorted(), privacy: .public)")
             let results: [Int: PlacementResult]
             let started = ContinuousClock.now
@@ -2408,7 +2454,17 @@ final class LayoutManager: ObservableObject {
                 layout.forget(id)
                 reports.append(LayoutReport(windowID: id, spaceID: space.id, reason: .keepsResizing))
             }
-            guard learnedMinimum || askAgain else { break }
+            guard learnedMinimum || askAgain else {
+                settled = true
+                break
+            }
+        }
+        // A drop is judged once the windows took their places: the minimum sizes it runs into are learned one window
+        // after another, which may take more passes than one
+        if settled {
+            layout.beforeDrop = nil
+        } else if layout.beforeDrop != nil || undone, !isPaused, !isMouseDown() {
+            schedule()
         }
         await placeStrangers(candidates, on: space, in: area, layout: &layout)
         if !arrived.isEmpty, let change = passChange {

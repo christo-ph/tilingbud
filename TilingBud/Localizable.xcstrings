@@ -193,6 +193,16 @@
         }
       }
     },
+    "%@ does not fit here" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ passt hier nicht hin"
+          }
+        }
+      }
+    },
     "%@ for %@" : {
       "localizations" : {
         "de" : {

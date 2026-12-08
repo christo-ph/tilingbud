@@ -2296,9 +2296,10 @@ final class LayoutMouseTests: XCTestCase {
 
     /// Two windows side by side (or the given windows, all arranged at once), arranged; returns the manager and the placed frames
     private func arranged(windows: [Window]? = nil, autoBalance: Bool = false, dragKeepsPlace: Bool = true,
-                          in area: CGRect? = nil) async -> (LayoutManager, FakePlacer) {
+                          minimumWidths: [Int: CGFloat] = [:], in area: CGRect? = nil) async -> (LayoutManager, FakePlacer) {
         let area = area ?? self.area
         let placer = FakePlacer()
+        placer.minimumWidth = minimumWidths
         let manager = LayoutManager(
             place: { placer.place($0) },
             readAttributes: { windows in
@@ -2458,6 +2459,61 @@ final class LayoutMouseTests: XCTestCase {
         for area in areas.dropFirst() {
             XCTAssertTrue(placer.frames.values.contains(area.frame), "\(area.text) is marked where it will be")
         }
+    }
+
+    /// Calendar dragged next to Safari: the preview marked the places without the windows' minimum sizes, so its
+    /// areas lay beside the windows and over each other, and the swap then gave other widths than shown
+    func testTheDropPreviewKeepsTheMinimumSizesTheWindowsWillGet() async {
+        let (manager, placer) = await arranged(windows: [window(1, x: 0, app: "Safari"), window(2, x: 800, app: "Calendar"),
+                                                         window(3, x: 1600, focus: true, app: "Mail")],
+                                               minimumWidths: [3: 1000], in: CGRect(x: 0, y: 25, width: 2400, height: 600))
+        XCTAssertEqual(placer.frames[3]?.width, 1000, "Mail is no narrower than it can be")
+        for (pointer, zone) in [(CGPoint(x: placer.frames[3]!.midX, y: placer.frames[3]!.midY), "swap"),
+                                (CGPoint(x: placer.frames[2]!.minX + 20, y: placer.frames[2]!.midY), "insert")] {
+            var frames = placer.frames
+            frames[1]?.origin = CGPoint(x: pointer.x - 50, y: pointer.y - 50)
+            let areas = manager.dropPreview(of: 1, at: pointer, frame: frames[1])?.areas ?? []
+            XCTAssertFalse(areas.isEmpty, zone)
+            for (index, area) in areas.enumerated() {
+                XCTAssertGreaterThanOrEqual(area.frame.width, area.text.hasPrefix("Mail") ? 1000 : 0, "\(zone): \(area.text)")
+                for other in areas.dropFirst(index + 1) {
+                    XCTAssertFalse(area.frame.intersection(other.frame).width > 1, "\(zone): \(area.text) over \(other.text)")
+                }
+            }
+        }
+        let target = placer.frames[3]!
+        var frames = placer.frames
+        let pointer = CGPoint(x: target.midX, y: target.midY)
+        frames[1]?.origin = CGPoint(x: pointer.x - 50, y: pointer.y - 50)
+        let preview = manager.dropPreview(of: 1, at: pointer, frame: frames[1])
+        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: pointer, pressed: 1)
+        await manager.waitUntilIdle()
+        for area in preview?.areas ?? [] {
+            XCTAssertTrue(placer.frames.values.contains(area.frame), "\(area.text) is marked where it will be: \(area.frame)")
+        }
+    }
+
+    /// Reminders, above Notes, dragged beside Safari in a full space was asked to be 0 points wide and left floating
+    /// over Notes, while the preview showed nothing for it
+    func testADropThatDoesNotFitIsShownAndPutsTheWindowBack() async {
+        // 1 above 2 on the left, 3 on the right, each as narrow as it can be
+        let (manager, placer) = await arranged(windows: [window(1, x: 0, app: "Reminders"), window(2, x: 500, focus: true, app: "Notes"),
+                                                         window(3, x: 600, app: "Safari")],
+                                               minimumWidths: [1: 300, 2: 400, 3: 600])
+        let before = placer.frames
+        XCTAssertEqual(before[1]?.maxY, before[2]?.minY, "1 above 2")
+        let target = before[3]!
+        var frames = before
+        let pointer = CGPoint(x: target.minX + 20, y: target.midY)
+        frames[1]?.origin = CGPoint(x: pointer.x - 50, y: pointer.y - 50)
+        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: pointer, pressed: 1)
+        await manager.waitUntilIdle()
+        XCTAssertEqual(placer.frames, before, "back to its place, nothing floats")
+        XCTAssertEqual(Set(manager.windowLists.values.flatMap(\.arranged)), [1, 2, 3], "all three stay arranged")
+
+        // The minimum sizes are known now: the next drag there says so before the release
+        XCTAssertEqual(manager.dropPreview(of: 1, at: pointer, frame: frames[1]),
+                       DropPreview(area: target, text: "Reminders does not fit here"))
     }
 
     func testAWindowDraggedOverTheWindowItIsBelowIsNoDrop() async {
