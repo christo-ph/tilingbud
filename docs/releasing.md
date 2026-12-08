@@ -12,8 +12,8 @@ updates the Homebrew cask.
 
 ## Release notes
 
-- Every change a user can notice adds one line in plain words to `docs/releases/unreleased.md`, at the latest when its
-  OpenSpec change is archived.
+- Every change a user can notice adds one line in plain words to `docs/releases/unreleased.md`, at the latest when the
+  change is finished.
 - For a release, the lines of `unreleased.md` become `docs/releases/<version>.md`: a first sentence that says what the
   release is about, then up to about eight bullets, English, no internals. `unreleased.md` starts again with its header.
 - The workflow refuses a tag without `docs/releases/<version>.md`. It puts the notes and "Tested on: …" into the GitHub
