@@ -44,15 +44,6 @@ internal class NativeManager: TilingManagerProtocol {
     /// Reads spaces and windows from the window server
     private let source: WindowServerSource
 
-    /// Creates and removes spaces
-    private let spaceEditor: SpaceEditing
-    /// Moves a space to a display at an index directly, without Mission Control; nil leaves only Mission Control
-    typealias DirectSpaceMove = (_ spaceID: Int, _ display: String, _ index: Int) -> Bool
-    private let directSpaceMove: DirectSpaceMove?
-    /// Why the direct space move was dropped for this session; nil while it is tried or verified
-    private var directSpaceMoveFailure: String?
-    private var directSpaceMoveVerified = false
-
     /// Spaces of the last real snapshot with their display and position (for switching)
     private var listedSpaces: [ListedSpace] = []
 
@@ -71,8 +62,6 @@ internal class NativeManager: TilingManagerProtocol {
     /// Strategies whose move of another app's window was seen arriving in this session
     private var verifiedMoveStrategies: Set<WindowMoveStrategyKind> = []
 
-    /// The move that runs or was requested last; the next one waits for it
-    private var lastMove: Task<Void, Never>?
 
     /// Hints for the running macOS version (strategy order)
     private let versionProfile: MacOSVersionProfile
@@ -130,6 +119,40 @@ internal class NativeManager: TilingManagerProtocol {
     /// Display of each space from the last real snapshot, for finding the usable screen area
     private var displayIdentifierBySpaceID: [Int: String] = [:]
 
+    /// The workspaces that stand in for Mission Control's desktops, kept between launches
+    private var workspaces = VirtualWorkspaces() {
+        didSet {
+            guard Self.keepsWorkspaces, !saveScheduled else { return }
+            // Changes come in bursts (a window at a time): written once they are over
+            saveScheduled = true
+            Task { self.saveWorkspaces() }
+        }
+    }
+    private var saveScheduled = false
+    /// What was written last, so a read that changed only the focus writes nothing
+    private var savedWorkspaces: VirtualWorkspaces?
+    private static let workspacesKey = "virtualWorkspaces"
+    /// The unit tests run inside the app and share its preferences: they neither read nor write the user's workspaces
+    private static let keepsWorkspaces = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+
+    private func saveWorkspaces() {
+        saveScheduled = false
+        var kept = workspaces
+        kept.lastFocused = nil
+        guard kept != savedWorkspaces, let data = try? JSONEncoder().encode(kept) else { return }
+        savedWorkspaces = kept
+        preferences.set(data, forKey: Self.workspacesKey)
+    }
+
+    /// True while the windows are brought in line with the workspaces after a read
+    private var reconciling = false
+
+    /// The workspace change running now: the next one starts when it is over
+    private var workspaceWork: Task<Void, Never>?
+
+    /// Windows that could not be brought from another desktop; tried once per session
+    private var gatherTried: Set<Int> = []
+
     /// Brings windows to the front; tests inject a recording fake
     private let focuser: WindowFocusing
 
@@ -181,6 +204,7 @@ internal class NativeManager: TilingManagerProtocol {
     ///   - appMoveStrategy: Way of moving all windows of an app at once, used with injected `moveStrategies`
     ///   - permissions: Permission state; tests inject controlled answers
     ///   - frameControl: Opens a window for placement; nil uses Accessibility
+    ///   - preferences: Where the workspaces are kept between launches
     init(
         api: SkyLightAPI = .system,
         source: WindowServerSource? = nil,
@@ -189,21 +213,17 @@ internal class NativeManager: TilingManagerProtocol {
         appMoveStrategy: WindowMoveStrategy? = nil,
         versionProfile: MacOSVersionProfile = .current,
         switchDriver: SpaceSwitchDriver? = nil,
-        spaceEditor: SpaceEditing? = nil,
         moveVerificationTimeout: Duration = .milliseconds(600),
         focusTiming: FocusTiming = FocusTiming(),
         permissions: PermissionMonitor? = nil,
         frameControl: (@Sendable (_ windowID: Int, _ pid: Int) -> WindowFrameControl?)? = nil,
-        spaceEditingRecord: UserDefaults = .standard,
-        directSpaceMove: DirectSpaceMove? = { SkyLightAPI.system.performBridgedSpaceMove(spaceID: $0, toDisplay: $1, index: $2) }
+        preferences: UserDefaults = .standard
     ) {
         self.api = api
-        self.directSpaceMove = directSpaceMove
-        self.spaceEditingRecord = spaceEditingRecord
+        self.preferences = preferences
         self.makeFrameControl = frameControl ?? { id, pid in AXFrameControl(windowID: id, pid: pid, api: api) }
         self.source = source ?? SystemWindowServer(api: api)
         self.focuser = focuser ?? SystemWindowFocuser(api: api)
-        self.spaceEditor = spaceEditor ?? MissionControlEditor()
         let readSource = self.source
         self.spaceSwitcher = SpaceSwitcher(
             driver: switchDriver ?? SystemSpaceSwitchDriver(source: self.source, focuser: self.focuser, focusHistory: focusHistory, api: api),
@@ -223,10 +243,15 @@ internal class NativeManager: TilingManagerProtocol {
         var statuses = NativeCapabilities.evaluate(api: api)
         NativeCapabilities.applySelfTest(
             to: &statuses, source: self.source, ownPid: Int(ProcessInfo.processInfo.processIdentifier))
-        if statuses[.spaceManagement]?.isAvailable == true, let failure = spaceEditingRecord.string(forKey: Self.spaceEditingFailureKey) {
-            statuses[.spaceManagement] = .unavailable(code: .spaceEditRefused, detail: failure)
-        }
+        // Workspaces switch and are added without the Dock or Mission Control
+        statuses[.spaceSwitching] = .available(mechanism: .workspacesVirtual, verification: .verified)
+        statuses[.spaceManagement] = .available(mechanism: .workspacesVirtual, verification: .verified)
         capabilities = statuses
+        if Self.keepsWorkspaces, let data = preferences.data(forKey: Self.workspacesKey),
+           let saved = try? JSONDecoder().decode(VirtualWorkspaces.self, from: data) {
+            workspaces = saved
+            savedWorkspaces = saved
+        }
         moveBaseStatus = statuses[.windowMove]
         self.moveStrategies = moveStrategies ?? Self.systemMoveStrategies(
             profile: versionProfile, api: api, source: self.source, focuser: self.focuser,
@@ -264,7 +289,7 @@ internal class NativeManager: TilingManagerProtocol {
     // MARK: - Query Methods
 
     func querySnapshot() async throws -> SpaceSnapshot {
-        let built = await snapshotOffMainThread()
+        let built = virtualize(await snapshotOffMainThread())
         return SpaceSnapshot(spaces: built.spaces, windows: built.windows)
     }
 
@@ -272,92 +297,32 @@ internal class NativeManager: TilingManagerProtocol {
 
     func switchToSpace(index: Int) async throws {
         if let denied = permissions.error(requiring: .accessibility) { throw denied }
-        guard capabilities[.spaceSwitching]?.isAvailable == true else { throw TilingManagerError.unsupported }
-
-        invalidateSnapshot()
-        // Refreshes the spaces and records the window that has focus before leaving
-        let keptFocus = stickyWindowWithFocus(in: await snapshotOffMainThread().windows)
-        guard let target = listedSpaces.first(where: { $0.space.index == index }) else {
+        _ = virtualize(await snapshotOffMainThread())
+        guard workspaces.ids.indices.contains(index - 1) else {
             throw TilingManagerError.invalidTarget("Space \(index) does not exist")
         }
+        let workspace = workspaces.ids[index - 1]
         Logger(subsystem: "com.quantor.TilingBud", category: "switch")
-            .info("switchToSpace(index: \(index, privacy: .public)) -> space id \(target.space.id, privacy: .public), position \(target.displayLocalIndex ?? -1, privacy: .public)")
-        let focusedDisplay = source.focusedDisplayIdentifier()
-        let onOtherDisplay = focusedDisplay.map { target.displayIdentifier.caseInsensitiveCompare($0) != .orderedSame } ?? false
-        // Shown at once: a space that comes, and the focus moving to another display (also to a space shown there)
-        let announced = !target.space.isVisible || onOtherDisplay
-        if announced {
-            onSpaceSwitchStarting?(target.space.id, keptFocus == nil ? lastWindow(onSpace: target.space.id)?.windowID : nil)
-        }
-        defer { if announced { onSpaceSwitchEnded?() } }
-        if !target.space.isVisible { await bringHiddenWindows(to: target) }
-        let mechanism = try await spaceSwitcher.switchTo(spaceID: target.space.id, in: listedSpaces)
-        invalidateSnapshot()
-        guard let mechanism else {
-            // Already shown on another display: that display gets the focus
-            if onOtherDisplay, let pid = focusWindow(onShownSpace: target) { await waitUntilInFront(pid) }
+            .info("switchToSpace(index: \(index, privacy: .public)) -> workspace \(workspace, privacy: .public)")
+        guard let display = focusedDisplay() else { throw TilingManagerError.operationFailed("No display is known") }
+        let spaceID = VirtualWorkspaces.spaceID(of: workspace)
+        if let shownOn = workspaces.display(showing: workspace) {
+            // Shown on another display: that display gets the focus, through Finder's desktop when it has no window
+            guard shownOn != display,
+                  let target = lastWindow(onSpace: spaceID).map({ (id: $0.windowID, pid: $0.pid) })
+                    ?? desktopWindow(ofDisplay: shownOn) else { return }
+            onSpaceSwitchStarting?(spaceID, target.id)
+            defer { onSpaceSwitchEnded?() }
+            try? focuser.focus(FocusRequest(windowID: target.id, pid: target.pid, onOtherSpace: false,
+                                            originSpaceID: nil, originFrontPid: nil))
             return
         }
-        recordVerifiedSwitch(by: mechanism)
-        // The focus after a switch, in this order: a window on all spaces that had it keeps it (it is shown on the
-        // target space too); else the space's last active window gets it back, which a switch by focusing that window
-        // did already; a swipe or shortcut leaves the choice to macOS and does not move the focus to another display.
-        if let keptFocus, !onOtherDisplay {
-            focus(keptFocus)
-        } else if mechanism != .windowFocus {
-            if onOtherDisplay {
-                if let pid = focusWindow(onShownSpace: target) { await waitUntilInFront(pid) }
-            } else {
-                focusLastWindow(onSpace: target.space.id)
-            }
-        }
-    }
-
-    /// macOS reports a new front process a little after it was set (0.8 s passed before the menu bar showed a focus
-    /// moved to another display, 27.0.1, 2026-10-01); waits for it, at most half a second, so the read at the end of
-    /// a switch sees the focus where it went
-    // macos-behavior: front-process-report-delay
-    private func waitUntilInFront(_ pid: Int) async {
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
-        while source.frontmostPid() != pid, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-    }
-
-    /// A window on all spaces that has the focus
-    private enum StickyFocus {
-        case window(id: Int, pid: Int)
-        /// One of TilingBud's own windows (Settings with the window rule "all_spaces"); the snapshot leaves them out
-        case own(NSWindow)
-    }
-
-    private func stickyWindowWithFocus(in windows: [Window]) -> StickyFocus? {
-        if NSApp.isActive, let key = NSApp.keyWindow, key.collectionBehavior.contains(.canJoinAllSpaces) { return .own(key) }
-        return windows.first { $0.hasFocus && $0.isSticky }.map { .window(id: $0.id, pid: $0.pid) }
-    }
-
-    private func focus(_ sticky: StickyFocus) {
-        switch sticky {
-        case .own(let window):
-            // Through AppKit: Accessibility calls to the own process can hang
-            NSApp.activate()
-            window.makeKeyAndOrderFront(nil)
-        case .window(let id, let pid):
-            try? focuser.focus(FocusRequest(windowID: id, pid: pid, onOtherSpace: false, originSpaceID: nil, originFrontPid: nil))
-        }
-    }
-
-    /// Focuses the window last active on a shown space, or its front window, or Finder's desktop of its display when
-    /// the space has none
-    /// - Returns: The process of the window focused; nil if there was none
-    @discardableResult
-    private func focusWindow(onShownSpace target: ListedSpace) -> Int? {
-        if let pid = focusLastWindow(onSpace: target.space.id) { return pid }
-        guard let window = SystemSpaceSwitchDriver.windows(onSpace: target.space.id, in: source).first
-                ?? desktopWindow(ofDisplay: target.displayIdentifier) else { return nil }
-        try? focuser.focus(FocusRequest(windowID: window.id, pid: window.pid, onOtherSpace: false,
-                                        originSpaceID: nil, originFrontPid: nil))
-        return window.pid
+        onSpaceSwitchStarting?(spaceID, lastWindow(onSpace: spaceID)?.windowID)
+        defer { onSpaceSwitchEnded?() }
+        var focus: Int?
+        try await serially { focus = await self.showWorkspace(workspace, on: display) }
+        // Apps settle their key window a moment after the change: focused the usual way, which repeats until it holds
+        if let focus { try? await focusWindow(id: focus) }
     }
 
     /// Finder's desktop window that covers a display. Focusing it gives an empty space on another display the focus
@@ -393,6 +358,9 @@ internal class NativeManager: TilingManagerProtocol {
 
     /// The window last active on the space, if it is still there
     private func lastWindow(onSpace spaceID: Int) -> SpaceFocusHistory.Entry? {
+        if let workspace = VirtualWorkspaces.workspace(ofSpaceID: spaceID) {
+            return focusHistory.lastFocused(onSpace: spaceID).flatMap { workspaces.assignment[$0.windowID] == workspace ? $0 : nil }
+        }
         guard let last = focusHistory.lastFocused(onSpace: spaceID),
               source.spaceIDs(forWindows: [last.windowID])[last.windowID] == [spaceID] else { return nil }
         return last
@@ -404,7 +372,7 @@ internal class NativeManager: TilingManagerProtocol {
     func restoreFocus() async throws {
         if let denied = permissions.error(requiring: .accessibility) { throw denied }
         invalidateSnapshot()
-        let current = await snapshotOffMainThread()
+        let current = virtualize(await snapshotOffMainThread())
         guard !current.windows.contains(where: \.hasFocus), let space = current.spaces.first(where: \.hasFocus) else { return }
         focusLastWindow(onSpace: space.id)
     }
@@ -419,6 +387,11 @@ internal class NativeManager: TilingManagerProtocol {
 
     func focusWindow(id: Int) async throws {
         if let denied = permissions.error(requiring: .accessibility) { throw denied }
+        // A window of a workspace that is not shown: the workspace comes first, on the display its windows wait on
+        if let workspace = workspaces.assignment[id], !workspaces.isShown(workspace),
+           let display = workspaces.home[workspace] ?? focusedDisplay() {
+            try await serially { await self.showWorkspace(workspace, on: display) }
+        }
 
         let current = await snapshotOffMainThread()
         guard let window = current.windows.first(where: { $0.id == id }) else {
@@ -549,112 +522,21 @@ internal class NativeManager: TilingManagerProtocol {
     }
 
     func moveWindow(id: Int, toSpace spaceId: Int, follow: Bool) async throws {
-        guard await snapshotOffMainThread().windows.contains(where: { $0.id == id }) else { throw TilingManagerError.windowNotFound }
-        try await move(windowIDs: [id], toSpace: spaceId, follow: follow)[id].map { result in
-            if case .failed(let reason) = result { throw TilingManagerError.operationFailed(.verbatim(reason)) }
+        guard let window = virtualize(await snapshotOffMainThread()).windows.first(where: { $0.id == id }) else {
+            throw TilingManagerError.windowNotFound
         }
+        try await serially { try await self.assign([window], toSpace: spaceId) }
+        guard follow, let workspace = VirtualWorkspaces.workspace(ofSpaceID: spaceId),
+              let number = workspaces.number(of: workspace) else { return }
+        try await switchToSpace(index: number)
+        try await focusWindow(id: id)
     }
 
     func moveApplicationWindows(pid: Int, toSpace spaceId: Int) async throws -> [Int: WindowMoveResult] {
-        let ids = await snapshotOffMainThread().windows.filter { $0.pid == pid && !$0.isSticky }.map(\.id)
-        guard !ids.isEmpty else { throw TilingManagerError.windowNotFound }
-        return try await move(windowIDs: ids, toSpace: spaceId, follow: false)
-    }
-
-    /// Runs moves one at a time, in the order they were requested. The drag strategy holds the
-    /// pointer and switches spaces, so two moves at once (e.g. a rule for two new windows) would
-    /// disturb each other.
-    private func move(windowIDs: [Int], toSpace spaceId: Int, follow: Bool) async throws -> [Int: WindowMoveResult] {
-        let previous = lastMove
-        let task = Task { () async throws -> [Int: WindowMoveResult] in
-            await previous?.value
-            return try await self.performMove(windowIDs: windowIDs, toSpace: spaceId, follow: follow)
-        }
-        lastMove = Task { _ = try? await task.value }
-        return try await task.value
-    }
-
-    /// Validates the target, then tries the move strategies in order until the windows arrived.
-    /// Reads the windows again, as an earlier move may have changed where they are. When the windows are all windows of
-    /// one app, the app move strategy comes first. With `follow`, the target space is shown afterwards.
-    private func performMove(windowIDs: [Int], toSpace spaceId: Int, follow: Bool) async throws -> [Int: WindowMoveResult] {
-        let current = await snapshotOffMainThread()
-        let windows = current.windows.filter { windowIDs.contains($0.id) }
+        let windows = virtualize(await snapshotOffMainThread()).windows.filter { $0.pid == pid && !$0.isSticky }
         guard !windows.isEmpty else { throw TilingManagerError.windowNotFound }
-        updateMoveStatus()
-        guard capabilities[.windowMove]?.isAvailable == true else { throw TilingManagerError.unsupported }
-        guard let target = current.spaces.first(where: { $0.id == spaceId }) else {
-            throw TilingManagerError.invalidTarget("Space \(spaceId) does not exist")
-        }
-        guard target.type != .fullscreen else {
-            throw TilingManagerError.invalidTarget("Windows cannot be moved to a full-screen space")
-        }
-        if let sticky = windows.first(where: \.isSticky) {
-            throw TilingManagerError.invalidTarget("Window \(sticky.id) is on all spaces")
-        }
-        guard let listedTarget = listedSpaces.first(where: { $0.space.id == spaceId }) else {
-            throw TilingManagerError.invalidTarget("Space \(spaceId) is not on a known display")
-        }
-
-        var results: [Int: WindowMoveResult] = [:]
-        for window in windows where window.space == spaceId { results[window.id] = .moved }
-        var pending = windows.filter { $0.space != spaceId }
-        var lastError: Error?
-
-        let appWindowIDs = Set(current.windows.filter { $0.pid == windows[0].pid }.map(\.id))
-        let wholeApp = Set(windows.map(\.pid)).count == 1 && appWindowIDs == Set(windows.map(\.id))
-        let strategies = (wholeApp ? [appMoveStrategy].compactMap { $0 } : []) + moveStrategies
-
-        for strategy in strategies where !pending.isEmpty && failedMoveStrategies[strategy.kind] == nil {
-            guard strategy.unavailability() == nil else { continue }
-            var windowWasTheProblem = false
-            do {
-                try await strategy.move(pending, to: listedTarget, spaces: listedSpaces, returnToOrigin: !follow)
-                lastError = nil
-            } catch let error as TilingManagerError {
-                if case .invalidTarget = error { throw error }
-                lastError = error
-            } catch let error as WindowNotMovableError {
-                // Says nothing about the strategy: keep it, let the next one try this window
-                windowWasTheProblem = true
-                lastError = TilingManagerError.operationFailed(error.text)
-                Self.capabilityLogger.info("windowMove: \(strategy.kind.code.rawValue, privacy: .public) could not handle the window: \(error.reason, privacy: .public)")
-            }
-
-            let arrived = await waitForArrival(of: pending, on: spaceId)
-            for window in pending where arrived.contains(window.id) { results[window.id] = .moved }
-            let movedNow = pending.filter { arrived.contains($0.id) }
-            pending.removeAll { arrived.contains($0.id) }
-
-            if movedNow.contains(where: { $0.pid != Int(ProcessInfo.processInfo.processIdentifier) }) {
-                markVerified(strategy.kind)
-            } else if movedNow.isEmpty, !windowWasTheProblem, strategyHadNoEffect(on: pending) {
-                markFailed(strategy.kind, observed: "window \(pending.map(\.id)) stayed on its space after \(strategy.kind.code.rawValue)")
-            }
-        }
-
-        let desktop = desktopName(of: listedTarget)
-        for window in pending {
-            Self.moveLogger.info("window \(window.id, privacy: .public) did not move to space \(spaceId, privacy: .public) (\(desktop, privacy: .public))")
-            results[window.id] = .failed("The system did not move window \(window.id) to \(desktop)")
-        }
-        invalidateSnapshot()
-        // Strategies that never showed the target (the bridged operation) leave the switch to us
-        if follow, pending.isEmpty, source.currentSpace(ofDisplay: listedTarget.displayIdentifier) != spaceId {
-            _ = try await spaceSwitcher.switchTo(
-                spaceID: spaceId, in: listedSpaces)
-            invalidateSnapshot()
-        }
-        // The windows moved, but cleanup (switching back) failed: tell the caller
-        if pending.isEmpty, let lastError { throw lastError }
-        return results
-    }
-
-    /// The target as the user sees it in Mission Control: "desktop 2", with the display when there are several
-    private func desktopName(of space: ListedSpace) -> String {
-        let desktop = space.displayLocalIndex.map { "desktop \($0)" } ?? "a full-screen space"
-        let displays = Set(listedSpaces.map(\.displayIdentifier))
-        return displays.count > 1 ? "\(desktop) on display \(space.space.display)" : desktop
+        try await serially { try await self.assign(windows, toSpace: spaceId) }
+        return Dictionary(uniqueKeysWithValues: windows.map { ($0.id, WindowMoveResult.moved) })
     }
 
     /// Asks where the windows are until all arrived on the space or the verification time is up.
@@ -669,13 +551,6 @@ internal class NativeManager: TilingManagerProtocol {
         }
     }
 
-    /// A strategy failed only if the windows still exist and are still on their original space;
-    /// a window that closed meanwhile says nothing about the strategy.
-    private func strategyHadNoEffect(on windows: [Window]) -> Bool {
-        let locations = source.spaceIDs(forWindows: windows.map(\.id))
-        return !windows.isEmpty && windows.allSatisfy { locations[$0.id] == [$0.space] }
-    }
-
     // MARK: - Windows that hide with their app
 
     /// Moves the windows that hide with their app to the space shown on their display, so their app shows them there
@@ -688,16 +563,6 @@ internal class NativeManager: TilingManagerProtocol {
                   shown.space.id != window.space, shown.space.type != .fullscreen else { continue }
             await moveQuietly([window], to: shown)
         }
-    }
-
-    /// Before a switch to the space: the app of the window that comes forward there is activated on arrival, so its
-    /// windows that hide with it are moved there first
-    private func bringHiddenWindows(to target: ListedSpace) async {
-        let current = await snapshotOffMainThread()
-        guard let pid = lastWindow(onSpace: target.space.id)?.pid
-                ?? current.windows.first(where: { $0.space == target.space.id && !$0.isSticky && $0.state != .hidesWithApp })?.pid else { return }
-        let hiding = current.windows.filter { $0.state == .hidesWithApp && $0.pid == pid && $0.space != target.space.id }
-        if !hiding.isEmpty { await moveQuietly(hiding, to: target) }
     }
 
     /// Moves windows only with the bridged operation, which shows nothing; with no such way the windows stay
@@ -733,31 +598,6 @@ internal class NativeManager: TilingManagerProtocol {
     // MARK: - Move strategy state
 
     private static let capabilityLogger = Logger(subsystem: "com.quantor.TilingBud", category: "capabilities")
-    private static let moveLogger = Logger(subsystem: "com.quantor.TilingBud", category: "move")
-
-    private func markVerified(_ kind: WindowMoveStrategyKind) {
-        guard !verifiedMoveStrategies.contains(kind) else { return }
-        verifiedMoveStrategies.insert(kind)
-        failedMoveStrategies[kind] = nil
-        Self.capabilityLogger.info("windowMove: \(kind.code.rawValue, privacy: .public) verified on macOS \(MacOSVersion.current.description, privacy: .public), SIP \(SystemIntegrity.current.description, privacy: .public)")
-        updateMoveStatus()
-    }
-
-    /// Drops a strategy for the session, unless it already worked in this session or no other
-    /// strategy is left: then the failure is only that window's and is reported per window.
-    private func markFailed(_ kind: WindowMoveStrategyKind, observed: String) {
-        let otherCandidates = moveStrategies.contains {
-            $0.kind != kind && failedMoveStrategies[$0.kind] == nil && $0.unavailability() == nil
-        }
-        // Dropping the last usable strategy would only switch the feature off for the session
-        guard !verifiedMoveStrategies.contains(kind), otherCandidates else {
-            Self.capabilityLogger.info("windowMove: \(kind.code.rawValue, privacy: .public) stays in use after a failed move (verified earlier or no other strategy left): \(observed, privacy: .public)")
-            return
-        }
-        failedMoveStrategies[kind] = observed
-        Self.capabilityLogger.info("windowMove: \(kind.code.rawValue, privacy: .public) failed on macOS \(MacOSVersion.current.description, privacy: .public), SIP \(SystemIntegrity.current.description, privacy: .public): \(observed, privacy: .public)")
-        updateMoveStatus()
-    }
 
     /// Needs of the fixed features plus those of the move strategies that can still be used. A
     /// strategy's needs are required for window move if it is the first one that will be tried,
@@ -802,128 +642,61 @@ internal class NativeManager: TilingManagerProtocol {
     // MARK: - Space management
 
     func createSpace(onDisplay displayPosition: Int?) async throws -> Int {
-        if let denied = permissions.error(requiring: .accessibility) { throw denied }
-        guard capabilities[.spaceManagement]?.isAvailable == true else { throw TilingManagerError.unsupported }
-
-        _ = await snapshotOffMainThread()
-        let before = Set(listedSpaces.map(\.space.id))
-        let position = try displayPosition ?? focusedDisplayPosition()
-        guard let display = listedSpaces.first(where: { $0.space.display == position })?.displayIdentifier else {
-            throw TilingManagerError.invalidTarget("Display \(position) does not exist")
+        var display: String?
+        if let displayPosition {
+            _ = await snapshotOffMainThread()
+            guard let known = listedSpaces.first(where: { $0.space.display == displayPosition })?.displayIdentifier else {
+                throw TilingManagerError.invalidTarget("Display \(displayPosition) does not exist")
+            }
+            display = known
         }
-        try await editingSpaces { try await spaceEditor.addSpace(onDisplay: display) }
-
-        if let created = await waitForSpaces({ Set($0.map(\.space.id)).subtracting(before).first }) { return created }
-        throw TilingManagerError.operationFailed("No new space appeared; the system may have refused (a display can hold at most 16 spaces)")
+        let workspace = workspaces.create()
+        workspaces.home[workspace] = display
+        workspacesChanged()
+        return VirtualWorkspaces.spaceID(of: workspace)
     }
 
     func destroySpace(id: Int) async throws {
-        if let denied = permissions.error(requiring: .accessibility) { throw denied }
-        guard capabilities[.spaceManagement]?.isAvailable == true else { throw TilingManagerError.unsupported }
-
-        _ = await snapshotOffMainThread()
-        guard let target = listedSpaces.first(where: { $0.space.id == id }) else {
-            throw TilingManagerError.invalidTarget("Space \(id) does not exist")
+        guard let workspace = VirtualWorkspaces.workspace(ofSpaceID: id), workspaces.ids.contains(workspace) else {
+            throw TilingManagerError.invalidTarget("Space \(id) cannot be removed")
         }
-        guard target.displayLocalIndex != nil else {
-            throw TilingManagerError.invalidTarget("A full-screen space cannot be removed here")
+        let display = workspaces.display(showing: workspace)
+        guard let heir = workspaces.remove(workspace) else {
+            throw TilingManagerError.invalidTarget("The last space cannot be removed")
         }
-        let regularOnDisplay = listedSpaces.filter { $0.displayIdentifier == target.displayIdentifier && $0.displayLocalIndex != nil }
-        guard regularOnDisplay.count > 1 else {
-            throw TilingManagerError.invalidTarget("The last space of a display cannot be removed")
+        // The windows go to the workspace before it: shown where the removed one was, or back in view where it is shown
+        try await serially {
+            if let display, !self.workspaces.isShown(heir) {
+                self.workspaces.shown[display] = nil
+                await self.showWorkspace(heir, on: display)
+            } else {
+                await self.bringBack(windows: self.workspaces.assignment.filter { $0.value == heir }.map(\.key))
+            }
         }
-        let position = missionControlPosition(of: target)
-        try await editingSpaces { try await spaceEditor.removeSpace(atPosition: position, onDisplay: target.displayIdentifier) }
-
-        let gone: Bool = await waitForSpaces { spaces in spaces.contains(where: { $0.space.id == id }) ? nil : true } ?? false
-        guard gone else { throw TilingManagerError.operationFailed("The space is still there; Mission Control did not remove it") }
+        workspacesChanged()
     }
 
-    /// 1-based position of a space in its display's spaces bar in Mission Control, which shows the full-screen spaces
-    /// between the desktops; the listing keeps Mission Control's order
-    private func missionControlPosition(of space: ListedSpace) -> Int {
-        let onDisplay = listedSpaces.filter { $0.displayIdentifier == space.displayIdentifier }
-        return (onDisplay.firstIndex { $0.space.id == space.space.id } ?? 0) + 1
-    }
 
     func moveSpace(id: Int, toDisplay identifier: String) async throws {
-        _ = await snapshotOffMainThread()
-        guard let space = listedSpaces.first(where: { $0.space.id == id }) else {
-            throw TilingManagerError.invalidTarget("Space \(id) does not exist")
+        guard let workspace = VirtualWorkspaces.workspace(ofSpaceID: id), workspaces.ids.contains(workspace) else {
+            throw TilingManagerError.invalidTarget("Space \(id) cannot be moved")
         }
-        guard space.displayLocalIndex != nil else {
-            throw TilingManagerError.invalidTarget("A full-screen space cannot be moved")
-        }
-        func isTarget(_ listed: ListedSpace) -> Bool { listed.displayIdentifier.caseInsensitiveCompare(identifier) == .orderedSame }
-        guard !isTarget(space) else { return }
-        guard let targetDisplay = listedSpaces.first(where: isTarget)?.displayIdentifier else {
+        guard let display = listedSpaces.map(\.displayIdentifier).first(where: { $0.caseInsensitiveCompare(identifier) == .orderedSame }) else {
             throw TilingManagerError.invalidTarget("Display \(identifier) is not connected")
         }
-        let regularOnDisplay = listedSpaces.filter { $0.displayIdentifier == space.displayIdentifier && $0.displayLocalIndex != nil }
-        guard regularOnDisplay.count > 1 else {
-            throw TilingManagerError.invalidTarget("The last space of a display cannot be moved")
+        guard workspaces.display(showing: workspace) == nil else {
+            throw TilingManagerError.invalidTarget("A shown space stays on its display: switch to another one there first")
         }
-        // The window server moves the space directly; Mission Control's drag is the fallback
-        if await moveSpaceDirectly(id, to: targetDisplay, isTarget: isTarget) { return }
-
-        if let denied = permissions.error(requiring: .accessibility) { throw denied }
-        guard capabilities[.spaceManagement]?.isAvailable == true else { throw TilingManagerError.unsupported }
-        let position = missionControlPosition(of: space)
-        try await editingSpaces {
-            try await spaceEditor.moveSpace(atPosition: position, onDisplay: space.displayIdentifier, toDisplay: targetDisplay)
-        }
-
-        let moved: Bool = await waitForSpaces { spaces in
-            spaces.first(where: { $0.space.id == id }).map(isTarget) == true ? true : nil
-        } ?? false
-        guard moved else { throw TilingManagerError.operationFailed("The space is still on its display; Mission Control did not move it") }
+        workspaces.home[workspace] = display
+        workspacesChanged()
     }
 
-    /// Reorders a space on its display through the window server's bridged operation; there is no other way
-    // macos-behavior: bridged-space-move
     func moveSpace(id: Int, toPosition position: Int) async throws {
-        _ = await snapshotOffMainThread()
-        guard let space = listedSpaces.first(where: { $0.space.id == id }), space.displayLocalIndex != nil else {
-            throw TilingManagerError.invalidTarget("Space \(id) is no desktop")
+        guard let workspace = VirtualWorkspaces.workspace(ofSpaceID: id), workspaces.ids.contains(workspace) else {
+            throw TilingManagerError.invalidTarget("Space \(id) cannot be moved")
         }
-        guard let directSpaceMove, directSpaceMoveFailure == nil else { throw TilingManagerError.unsupported }
-        guard directSpaceMove(id, space.displayIdentifier, position - 1) else {
-            throw TilingManagerError.operationFailed("The window server did not take the space move")
-        }
-        let moved: Bool = await waitForSpaces { spaces in
-            spaces.first(where: { $0.space.id == id })?.displayLocalIndex == position ? true : nil
-        } ?? false
-        guard moved else { throw TilingManagerError.operationFailed("Space \(id) did not move to position \(position)") }
-    }
-
-    /// Moves a space to the end of a display through the window server's bridged operation. A move without effect drops
-    /// the way for the session.
-    /// - Returns: True when the space is on the display afterwards
-    // macos-behavior: bridged-space-move
-    private func moveSpaceDirectly(_ id: Int, to display: String, isTarget: @escaping (ListedSpace) -> Bool) async -> Bool {
-        guard let directSpaceMove, directSpaceMoveFailure == nil else { return false }
-        let index = listedSpaces.filter { $0.displayIdentifier == display && $0.displayLocalIndex != nil }.count
-        guard directSpaceMove(id, display, index) else {
-            dropDirectSpaceMove("the bridged operation could not be issued")
-            return false
-        }
-        let moved: Bool = await waitForSpaces { spaces in
-            spaces.first(where: { $0.space.id == id }).map(isTarget) == true ? true : nil
-        } ?? false
-        guard moved else {
-            dropDirectSpaceMove("space \(id) stayed on its display")
-            return false
-        }
-        if !directSpaceMoveVerified {
-            directSpaceMoveVerified = true
-            Self.capabilityLogger.info("spaceMove: \(DiagnosticCode.spaceMoveBridged.rawValue, privacy: .public) verified on macOS \(MacOSVersion.current.description, privacy: .public), SIP \(SystemIntegrity.current.description, privacy: .public)")
-        }
-        return true
-    }
-
-    private func dropDirectSpaceMove(_ observed: String) {
-        directSpaceMoveFailure = observed
-        Self.capabilityLogger.info("spaceMove: \(DiagnosticCode.spaceMoveBridged.rawValue, privacy: .public) failed on macOS \(MacOSVersion.current.description, privacy: .public), SIP \(SystemIntegrity.current.description, privacy: .public): \(observed, privacy: .public); Mission Control for the rest of the session")
+        workspaces.move(workspace, toPosition: position)
+        workspacesChanged()
     }
 
     // MARK: - Stand-ins
@@ -936,82 +709,8 @@ internal class NativeManager: TilingManagerProtocol {
         invalidateSnapshot()
     }
 
-    // MARK: - Space editing state
-
-    /// Where a failure of the Mission Control way is kept: per macOS build, so Settings shows the way as unavailable
-    /// from the start on the next launch instead of after another press
-    private let spaceEditingRecord: UserDefaults
-    private static var spaceEditingFailureKey: String {
-        "spaceManagementFailed.\(MacOSVersion.current.build ?? MacOSVersion.current.description)"
-    }
-    private static var spaceEditingVerifiedKey: String {
-        "spaceManagementVerified.\(MacOSVersion.current.build ?? MacOSVersion.current.description)"
-    }
-
-    /// Runs one Mission Control edit: a success verifies the way for this macOS build, a refusal by Mission Control is
-    /// tried once more. A second refusal turns the way off for this build (`retrySpaceEditing` turns it on again) only
-    /// while it never worked on it; after that it fails only this edit.
-    // macos-behavior: mission-control-space-editing
-    private func editingSpaces(_ edit: () async throws -> Void) async throws {
-        do {
-            do {
-                try await edit()
-            } catch TilingManagerError.operationFailed(let observed), TilingManagerError.invalidTarget(let observed) {
-                // A display that just went away or came back can leave Mission Control without a spaces bar for a moment
-                Self.capabilityLogger.info("spaceManagement: refused once, trying again: \(observed.english, privacy: .public)")
-                try? await Task.sleep(for: Self.spaceEditingRetryDelay)
-                try await edit()
-            }
-            spaceEditingRecord.set(true, forKey: Self.spaceEditingVerifiedKey)
-            let verified = CapabilityStatus.available(mechanism: capabilities[.spaceManagement]?.code, verification: .verified)
-            if capabilities[.spaceManagement] != verified {
-                capabilities[.spaceManagement] = verified
-                Self.capabilityLogger.info("spaceManagement: Mission Control verified on macOS \(MacOSVersion.current.description, privacy: .public)")
-            }
-        } catch let error as TilingManagerError {
-            if case .operationFailed(let observed) = error { recordSpaceEditingFailure(observed) }
-            if case .invalidTarget(let observed) = error { recordSpaceEditingFailure(observed) }
-            throw error
-        }
-    }
-
-    /// Time for Mission Control to close before the second try
-    private static let spaceEditingRetryDelay: Duration = .milliseconds(800)
-
-    /// The observation is kept for the next launches in English, the language of the log and the compatibility notes
-    private func recordSpaceEditingFailure(_ observed: LocalizedStringResource) {
-        guard !spaceEditingRecord.bool(forKey: Self.spaceEditingVerifiedKey) else {
-            Self.capabilityLogger.info("spaceManagement: refused twice, kept: it worked on this build before: \(observed.english, privacy: .public)")
-            return
-        }
-        let detail = "macOS \(MacOSVersion.current.description): \(observed.english)"
-        capabilities[.spaceManagement] = .unavailable(code: .spaceEditRefused, detail: detail)
-        spaceEditingRecord.set(detail, forKey: Self.spaceEditingFailureKey)
-        Self.capabilityLogger.info("spaceManagement: \(DiagnosticCode.spaceEditRefused.rawValue, privacy: .public) \(detail, privacy: .public)")
-    }
-
-    /// Offers the Mission Control way again after it failed on this macOS build.
-    func retrySpaceEditing() {
-        spaceEditingRecord.removeObject(forKey: Self.spaceEditingFailureKey)
-        var statuses = NativeCapabilities.evaluate(api: api)
-        capabilities[.spaceManagement] = statuses.removeValue(forKey: .spaceManagement)
-    }
-
-    /// Position (1-based) of the display that has focus in the display order.
-    private func focusedDisplayPosition() throws -> Int {
-        listedSpaces.first(where: { $0.space.hasFocus })?.space.display ?? 1
-    }
-
-    /// Reads the space list repeatedly until `extract` finds something or time is up.
-    private func waitForSpaces<T>(_ extract: ([ListedSpace]) -> T?) async -> T? {
-        for _ in 0..<50 {
-            try? await Task.sleep(for: .milliseconds(100))
-            invalidateSnapshot()
-            _ = await snapshotOffMainThread()
-            if let value = extract(listedSpaces) { return value }
-        }
-        return nil
-    }
+    /// Where the workspaces are kept between launches
+    private let preferences: UserDefaults
 
     // MARK: - Window properties
 
@@ -1033,6 +732,10 @@ internal class NativeManager: TilingManagerProtocol {
               let connection = api.mainConnectionID?() else {
             throw TilingManagerError.unsupported
         }
+        // Back from all spaces, the windows go to the shown desktop and from there into the workspace
+        let workspace = restoreSpaceID.flatMap(VirtualWorkspaces.workspace(ofSpaceID:))
+        let restoreSpaceID = workspace == nil ? restoreSpaceID
+            : listedSpaces.first(where: { $0.space.isVisible && $0.displayLocalIndex != nil })?.space.id
         let status: Int32
         if enabled {
             status = api.processAssignToAllSpaces?(connection, Int32(pid)) ?? -1
@@ -1043,6 +746,9 @@ internal class NativeManager: TilingManagerProtocol {
             status = api.processAssignToSpace?(connection, Int32(pid), UInt64(space)) ?? -1
         }
         guard status == 0 else { throw TilingManagerError.operationFailed("The system refused the change (code \(status))") }
+        if let workspace {
+            for window in snapshot().windows where window.pid == pid { workspaces.assignment[window.id] = workspace }
+        }
         invalidateSnapshot()
     }
 
@@ -1359,7 +1065,6 @@ internal class NativeManager: TilingManagerProtocol {
         let built = buildRealSnapshot(from: reading) ?? buildFallbackSnapshot()
         Responsiveness.shared.record(ContinuousClock.now - started, for: .snapshot)
         cachedSnapshot = (built.spaces, built.windows, ProcessInfo.processInfo.systemUptime)
-        focusHistory.record(built.windows)
         return built
     }
 
@@ -1388,6 +1093,7 @@ internal class NativeManager: TilingManagerProtocol {
         listedSpaces = listed
         displayIdentifierBySpaceID = Dictionary(
             listed.map { ($0.space.id, $0.displayIdentifier) }, uniquingKeysWith: { first, _ in first })
+            .merging(displayIdentifierBySpaceID.filter { VirtualWorkspaces.workspace(ofSpaceID: $0.key) != nil }) { real, _ in real }
 
         windows = windows.map { window in
             window.title.isEmpty ? (titleCache.title(for: window.id).map(window.withTitle) ?? window) : window
@@ -1491,5 +1197,202 @@ internal class NativeManager: TilingManagerProtocol {
         let space = Space(
             id: spaceId, index: 1, label: "", type: .float, display: 1, hasFocus: true, isVisible: true)
         return ([space], windows)
+    }
+}
+
+// MARK: - Workspaces
+
+extension NativeManager {
+    /// Workspaces in place of the desktops (`VirtualWorkspaces`); starts what makes the screen match them: parking,
+    /// bringing windows from other desktops, showing the workspace of a parked window that got the focus
+    private func virtualize(_ real: (spaces: [Space], windows: [Window])) -> (spaces: [Space], windows: [Window]) {
+        let presented = workspaces.present(spaces: real.spaces, windows: real.windows) { window in
+            guard let edges = displayIdentifierBySpaceID[window.space].flatMap(ScreenGeometry.edges(forDisplayIdentifier:)) else {
+                return true
+            }
+            return VirtualWorkspaces.isParked(window.cgFrame, edges: edges)
+        }
+        for space in presented.spaces {
+            if let display = space.displayIdentifier { displayIdentifierBySpaceID[space.id] = display }
+        }
+        focusHistory.record(presented.windows)
+        if !presented.actions.isEmpty { reconcile(presented.actions, windows: real.windows) }
+        return (presented.spaces, presented.windows)
+    }
+
+    /// Carries out what a read found; a batch found meanwhile waits for the next read. Each step checks again on a
+    /// fresh read, as the read that found it may be older than a change that ran since
+    private func reconcile(_ actions: [VirtualWorkspaces.Action], windows: [Window]) {
+        guard !reconciling else { return }
+        reconciling = true
+        Task {
+            defer { reconciling = false }
+            try? await serially {
+                for case .show(let workspace) in actions where !self.workspaces.isShown(workspace) {
+                    if let display = self.workspaces.home[workspace] ?? self.focusedDisplay() {
+                        await self.showWorkspace(workspace, on: display)
+                        return
+                    }
+                }
+                let parking = actions.compactMap { action -> Int? in
+                    if case .park(let id) = action { return id }
+                    return nil
+                }
+                if !parking.isEmpty { await self.park(parking) }
+                let returning = actions.compactMap { action -> Int? in
+                    if case .bringBack(let id) = action { return id }
+                    return nil
+                }
+                if !returning.isEmpty { await self.bringBack(windows: returning) }
+                let gathering = windows.filter { actions.contains(.gather(window: $0.id)) && !self.gatherTried.contains($0.id) }
+                if !gathering.isEmpty { await self.gather(gathering) }
+            }
+        }
+    }
+
+    /// Runs workspace changes one at a time, each on a fresh read: they move windows, and two at once would act on frames
+    /// the other one is changing (a window parked twice lost the frame it had)
+    private func serially(_ work: @escaping () async throws -> Void) async throws {
+        let previous = workspaceWork
+        let task = Task { () async throws -> Void in
+            await previous?.value
+            self.invalidateSnapshot()
+            try await work()
+        }
+        workspaceWork = Task { _ = try? await task.value }
+        try await task.value
+    }
+
+    /// Shows a workspace on a display: the windows of the one shown there are parked, its own come back where they
+    /// were
+    /// - Returns: The window to focus there: its last active one, else its frontmost
+    @discardableResult
+    private func showWorkspace(_ workspace: Int, on display: String) async -> Int? {
+        let current = await snapshotOffMainThread()
+        let before = workspaces.show(workspace, on: display)
+        var frames: [Int: CGRect] = [:]
+        for window in current.windows where !window.isSticky && window.state == .shown {
+            guard let assigned = workspaces.assignment[window.id],
+                  let edges = displayIdentifierBySpaceID[window.space].flatMap(ScreenGeometry.edges(forDisplayIdentifier:)) else { continue }
+            let isParked = VirtualWorkspaces.isParked(window.cgFrame, edges: edges)
+            if assigned == workspace {
+                // Where it was; one parked without a frame comes into the middle of the display
+                let saved = workspaces.parked.removeValue(forKey: window.id)
+                if saved != nil || isParked { frames[window.id] = frame(saved ?? window.cgFrame, on: display) }
+            } else if assigned == before, !isParked {
+                workspaces.parked[window.id] = window.cgFrame
+                frames[window.id] = VirtualWorkspaces.parkingFrame(for: window.cgFrame, edges: edges)
+            }
+        }
+        if !frames.isEmpty { _ = try? await applyFrames(frames) }
+        Logger(subsystem: "com.quantor.TilingBud", category: "switch")
+            .info("workspace \(workspace, privacy: .public) shown, \(frames.count, privacy: .public) windows moved")
+        workspacesChanged()
+        return lastWindow(onSpace: VirtualWorkspaces.spaceID(of: workspace))?.windowID
+            ?? current.windows.first { workspaces.assignment[$0.id] == workspace && $0.state == .shown && !$0.isSticky }?.id
+    }
+
+    /// Parks windows whose workspace is not shown
+    private func park(_ ids: [Int]) async {
+        var frames: [Int: CGRect] = [:]
+        for window in await snapshotOffMainThread().windows where ids.contains(window.id) && window.state == .shown {
+            guard let workspace = workspaces.assignment[window.id], !workspaces.isShown(workspace),
+                  let edges = displayIdentifierBySpaceID[window.space].flatMap(ScreenGeometry.edges(forDisplayIdentifier:)),
+                  !VirtualWorkspaces.isParked(window.cgFrame, edges: edges) else { continue }
+            workspaces.parked[window.id] = window.cgFrame
+            frames[window.id] = VirtualWorkspaces.parkingFrame(for: window.cgFrame, edges: edges)
+        }
+        guard !frames.isEmpty else { return }
+        _ = try? await applyFrames(frames)
+        workspacesChanged()
+    }
+
+    /// Brings windows of shown workspaces back from their parking place: where they were, or into the middle of the
+    /// display when that was lost
+    private func bringBack(windows ids: [Int]) async {
+        var frames: [Int: CGRect] = [:]
+        for window in await snapshotOffMainThread().windows where ids.contains(window.id) && window.state == .shown {
+            guard let workspace = workspaces.assignment[window.id], let display = workspaces.display(showing: workspace),
+                  let edges = displayIdentifierBySpaceID[window.space].flatMap(ScreenGeometry.edges(forDisplayIdentifier:)),
+                  VirtualWorkspaces.isParked(window.cgFrame, edges: edges) else { continue }
+            frames[window.id] = frame(workspaces.parked.removeValue(forKey: window.id) ?? window.cgFrame, on: display)
+        }
+        guard !frames.isEmpty else { return }
+        _ = try? await applyFrames(frames)
+        workspacesChanged()
+    }
+
+    /// Puts windows into a workspace: parked when it is not shown, in view on its display when it is
+    private func assign(_ windows: [Window], toSpace spaceId: Int) async throws {
+        guard let workspace = VirtualWorkspaces.workspace(ofSpaceID: spaceId), workspaces.ids.contains(workspace) else {
+            throw TilingManagerError.invalidTarget("Space \(spaceId) does not exist")
+        }
+        if let sticky = windows.first(where: \.isSticky) {
+            throw TilingManagerError.invalidTarget("Window \(sticky.id) is on all spaces")
+        }
+        for window in windows { workspaces.assignment[window.id] = workspace }
+        if let display = workspaces.display(showing: workspace) {
+            let ids = Set(windows.map(\.id))
+            var frames: [Int: CGRect] = [:]
+            for window in await snapshotOffMainThread().windows where ids.contains(window.id) {
+                let placed = frame(workspaces.parked.removeValue(forKey: window.id) ?? window.cgFrame, on: display)
+                if placed != window.cgFrame { frames[window.id] = placed }
+            }
+            if !frames.isEmpty { _ = try? await applyFrames(frames) }
+        } else {
+            await park(windows.map(\.id))
+        }
+        workspacesChanged()
+    }
+
+    /// Brings windows from other desktops to the one shown on their display. Only the bridged move does this without
+    /// showing that desktop; where it is missing the windows stay where they are
+    private func gather(_ windows: [Window]) async {
+        gatherTried.formUnion(windows.map(\.id))
+        for (display, group) in Dictionary(grouping: windows, by: { displayIdentifierBySpaceID[$0.space] ?? "" }) {
+            guard let target = listedSpaces.first(where: {
+                $0.displayIdentifier == display && $0.space.isVisible && $0.displayLocalIndex != nil
+            }) else { continue }
+            await moveQuietly(group, to: target)
+        }
+        workspacesChanged()
+    }
+
+    /// A frame on the display: where it was, or in the middle of the display's usable area when it was on another one
+    private func frame(_ frame: CGRect, on display: String) -> CGRect {
+        guard let usable = ScreenGeometry.usableArea(forDisplayIdentifier: display),
+              !usable.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return frame }
+        let width = min(frame.width, usable.width), height = min(frame.height, usable.height)
+        return CGRect(x: usable.midX - width / 2, y: usable.midY - height / 2, width: width, height: height)
+    }
+
+    /// The display with the focus, named as in the space list
+    private func focusedDisplay() -> String? {
+        let focused = source.focusedDisplayIdentifier() ?? ""
+        return listedSpaces.first { $0.displayIdentifier.caseInsensitiveCompare(focused) == .orderedSame }?.displayIdentifier
+            ?? listedSpaces.first(where: \.space.hasFocus)?.displayIdentifier
+            ?? listedSpaces.first?.displayIdentifier
+    }
+
+    /// The workspaces changed: read again and tell the store
+    private func workspacesChanged() {
+        invalidateSnapshot()
+        coalescer?.signal()
+    }
+
+    /// Brings every parked window back to where it was, before quitting: nothing would show them afterwards. The
+    /// workspace of each window is kept for the next launch
+    func revealAllWorkspaces() async {
+        try? await serially {
+            var frames: [Int: CGRect] = [:]
+            for window in await self.snapshotOffMainThread().windows where window.state == .shown {
+                guard let display = self.displayIdentifierBySpaceID[window.space],
+                      let edges = ScreenGeometry.edges(forDisplayIdentifier: display),
+                      VirtualWorkspaces.isParked(window.cgFrame, edges: edges) else { continue }
+                frames[window.id] = self.frame(self.workspaces.parked[window.id] ?? window.cgFrame, on: display)
+            }
+            self.workspaces.parked = [:]
+            if !frames.isEmpty { _ = try? await self.applyFrames(frames) }
+        }
     }
 }

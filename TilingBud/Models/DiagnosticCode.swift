@@ -37,6 +37,8 @@ nonisolated enum DiagnosticCode: String, CaseIterable {
     case switchDockSwipe = "switch.dock-swipe"
     /// Switched by the "Switch to Desktop N" shortcut
     case switchDesktopShortcut = "switch.desktop-shortcut"
+    /// Workspaces on the shown desktop: the windows of the others parked at the side of their display
+    case workspacesVirtual = "workspaces.virtual"
     /// Spaces created and removed through Mission Control's Accessibility tree (`mc.spaces.add`, `AXRemoveDesktop`)
     case spaceEditMissionControl = "space-edit.mission-control"
     /// A space moved to another display with `SLSPerformAsynchronousBridgedWindowManagementOperation` and the bridged

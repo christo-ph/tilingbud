@@ -49,7 +49,6 @@ row here, and on a "yes" row that `just live` does not run.
 | `TILINGBUD_LIVE_DIVIDER` | `LiveDividerDragTests` | drags the divider between two windows the running app arranges next to each other on the shown space (the two Activity Monitor windows `just live` starts first, side by side or one above the other) with synthetic mouse events, checks the edge stays where the window had it at the release and the neighbour follows, drags back | yes |
 | `TILINGBUD_LIVE_MOVE` | `WindowMoveLiveTests` | moves another app's window (Activity Monitor) to a space and back with each single-window move strategy and fails when the profile's first mechanism did not move it; the same with a VS Code or Cursor window (title bar drawn by the app) when one runs, skipped otherwise; moves both documents of a TextEdit instance by the process assignment and checks that a document opened afterwards appears on the desktop shown (assignment released); TextEdit is quit, skipped while it runs | yes |
 | `TILINGBUD_LIVE_MOVE_APP` | `WindowMoveLiveTests` | with `MOVE`: the app whose window moves (default Activity Monitor) | parameter |
-| `TILINGBUD_LIVE_SPACE_EDIT` | `LiveSpaceEditTests` | creates a space through Mission Control and removes it again | yes |
 | `TILINGBUD_LIVE_MC` | `LiveMissionControlProbe` | writes Mission Control's Accessibility tree and the actions of its buttons | yes |
 | `TILINGBUD_LIVE_MC_DRAG` | `LiveMissionControlProbe` | drags a desktop in Mission Control to another display | no: rearranges the desktops |
 | `TILINGBUD_LIVE_MC_DRAG_FROM` | `LiveMissionControlProbe` | with `MC_DRAG`: the bar to drag from | parameter |
@@ -60,7 +59,6 @@ row here, and on a "yes" row that `just live` does not run.
 | `TILINGBUD_LIVE_PROBE_ALWAYS_ON_TOP` | `RuledOutProbes` | "Ruled out": raises the level and order of an Activity Monitor window by each measured path, sets the level back | yes |
 | `TILINGBUD_LIVE_PROBE_INSTANT_SWITCH` | `RuledOutProbes` | "Ruled out": a swipe jump there and back while a window of the shown space is sampled | yes |
 | `TILINGBUD_LIVE_PROBE_EMBED_WINDOW` | `RuledOutProbes` | "Ruled out": an Activity Monitor window as child of an own window, parent moved 80 pt | yes |
-| `TILINGBUD_LIVE_SPACE_TO_DISPLAY` | `LiveSpaceEditTests` | the last empty desktop of the main display to display 2 the direct way (Mission Control refuses in the test) and back, `uuid` kept (fails with one display) | yes |
 | `TILINGBUD_LIVE_PROBE_WINDOW_ALL_SPACES` | `RuledOutProbes` | "Ruled out": an Activity Monitor window added to a second desktop and removed again, with `SLSAddWindowsToSpaces` and through the bridge | yes |
 | `TILINGBUD_LIVE_PROBE_SPACE_CREATE` | `RuledOutProbes` | "Ruled out": a space created through the bridge, checked in the desktop list, removed through the bridge | yes |
 | `TILINGBUD_LIVE_PROBE_SPACE_REORDER` | `RuledOutProbes` | "Ruled out" (a lead until 27.3): a hidden desktop of the main display one position later through the bridged space move and back | yes |
@@ -189,6 +187,7 @@ How a feature works:
 | `switch.helper-window` | Switched by fronting TilingBud's helper window moved to the target space |
 | `switch.dock-swipe` | Switched by the synthetic Dock swipe |
 | `switch.desktop-shortcut` | Switched by the "Switch to Desktop N" shortcut |
+| `workspaces.virtual` | Workspaces on the shown desktop: the windows of the others parked at the side of their display |
 | `space-edit.mission-control` | Spaces created and removed through Mission Control's Accessibility tree (`mc.spaces.add`, `AXRemoveDesktop`) |
 | `move.strategies` | Moving windows needs `SLSCopySpacesForWindows` to check the result; no move strategy chosen yet |
 | `space-move.bridged` | A space moved to another display with `SLSPerformAsynchronousBridgedWindowManagementOperation` and the bridged space move class |

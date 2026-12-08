@@ -18,8 +18,6 @@ struct SpaceActions {
     let remove: (_ spaceID: Int) async throws -> Void
     /// Whether adding and removing works now, read on every redraw (a failure turns it off)
     let status: () -> CapabilityStatus?
-    /// Offers the way again after it failed
-    let retry: () -> Void
 }
 
 /// The spaces of the page by display: the connected displays main first, then each display a space prefers
@@ -147,7 +145,7 @@ struct SpacesPage: View {
             .padding(.vertical, 4)
             if isLast {
                 if !canEditSpaces {
-                    NativeSpaceEditingHint(reason: editingStatus?.advice.map { String(localized: $0) }, retry: spaceActions.map { actions in { run { actions.retry() } } })
+                    NativeSpaceEditingHint(reason: editingStatus?.advice.map { String(localized: $0) })
                 }
                 if let problem {
                     Text(problem).font(.caption).foregroundColor(.orange)
@@ -515,8 +513,6 @@ private struct SpaceDetail: View {
 /// Shown instead of "Add Space" when TilingBud cannot add or remove spaces: why, and how to do it in macOS.
 struct NativeSpaceEditingHint: View {
     let reason: String?
-    /// Nil when there is nothing to try again (the backend has no way at all)
-    let retry: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -527,13 +523,10 @@ struct NativeSpaceEditingHint: View {
             Text("In macOS: open Mission Control (F3, Control-Up Arrow, or swipe up with three fingers) and click + at the right end of the spaces bar at the top. To remove a space, move the pointer onto it there and click ×.")
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Open Mission Control") {
-                    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.exposelauncher") {
-                        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-                    }
+            Button("Open Mission Control") {
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.exposelauncher") {
+                    NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
                 }
-                if let retry { Button("Try Again", action: retry) }
             }
         }
         .padding(.vertical, 4)

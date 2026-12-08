@@ -151,8 +151,6 @@ live *names: live-tests
         "TILE|LiveTilingTests|TILE=1 TILE_PRELAUNCHED=1|Activity Monitor,Font Book|tile_live"
         "MOVE|WindowMoveLiveTests|MOVE=1|Activity Monitor|move_live move_electron_live move_app_live"
         "DIVIDER|LiveDividerDragTests|DIVIDER=1|Activity Monitor,Activity Monitor|divider_live"
-        "SPACE_EDIT|LiveSpaceEditTests/testLiveCreateAndDestroyASpace|SPACE_EDIT=1||space_edit_live"
-        "SPACE_TO_DISPLAY|LiveSpaceEditTests/testLiveMoveASpaceToTheOtherDisplayDirectly|SPACE_TO_DISPLAY=1||space_to_display_live"
         "MC|LiveMissionControlProbe/testDumpMissionControlTree,LiveMissionControlProbe/testListActionsOfMissionControlButtons|MC=1||mc_tree mc_actions"
         "OVERLAY|LiveOverlayOrderProbe|OVERLAY=1|Activity Monitor,Font Book|overlay_order"
         "CLI|LiveCommandLineTests|CLI=1|Activity Monitor|cli_live"

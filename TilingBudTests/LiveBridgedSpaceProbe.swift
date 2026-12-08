@@ -4,8 +4,7 @@
 //  TilingBudTests
 //
 //  Opt in (TEST_RUNNER_TILINGBUD_LIVE_BRIDGED=read): tries SkyLight's bridged space operations from this process.
-//  yabai uses only the window move of this family; "read" only asks the window server and changes nothing. Moving a
-//  space to another display is the live test TILINGBUD_LIVE_SPACE_TO_DISPLAY in SpaceEditingTests.swift.
+//  yabai uses only the window move of this family; "read" only asks the window server and changes nothing.
 //
 
 import XCTest

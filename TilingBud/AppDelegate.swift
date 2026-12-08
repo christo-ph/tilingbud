@@ -826,8 +826,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             spaceActions: SpaceActions(
                 create: { [weak manager = tilingManager] display in _ = try await manager?.createSpace(onDisplay: display) },
                 remove: { [weak manager = tilingManager] id in try await manager?.destroySpace(id: id) },
-                status: { [weak manager = tilingManager] in manager?.capabilities[.spaceManagement] ?? .unavailable(code: .backendUnsupported, advice: "Not reported") },
-                retry: { [weak manager = tilingManager] in manager?.retrySpaceEditing() }),
+                status: { [weak manager = tilingManager] in manager?.capabilities[.spaceManagement] ?? .unavailable(code: .backendUnsupported, advice: "Not reported") }),
             ruleSpace: { [weak self] rule in
                 guard let self, let target = rule.space,
                       case .success(let space)? = ruleEngine?.targetSpace(target, display: rule.display, in: store.snapshot) else { return nil }
@@ -914,9 +913,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Windows of `scroll` spaces parked at the screen edge are put in view before TilingBud quits
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let layoutManager, !layoutManager.framesInView().isEmpty else { return .terminateNow }
+        guard tilingManager != nil else { return .terminateNow }
         Task {
-            await layoutManager.putInView()
+            if let layoutManager, !layoutManager.framesInView().isEmpty { await layoutManager.putInView() }
+            // The windows of the workspaces not shown wait out of view: without TilingBud nothing brings them back
+            await tilingManager.revealAllWorkspaces()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
