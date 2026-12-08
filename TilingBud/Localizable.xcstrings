@@ -15955,6 +15955,16 @@
         }
       }
     },
+    "spaces must be \"native\" or \"virtual\"" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "spaces muss \"native\" oder \"virtual\" sein"
+          }
+        }
+      }
+    },
     "split direction" : {
       "localizations" : {
         "de" : {

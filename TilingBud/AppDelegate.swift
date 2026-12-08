@@ -133,7 +133,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         configuration.savedLayouts = { [layoutStore] in layoutStore.layouts }
         layoutStore.start()
         configuration.start()
-        let manager = NativeManager()
+        let manager = NativeManager(spaceMode: configuration.config.spaces, workspaceMemory: WorkspaceMemory())
         tilingManager = manager
 
         let store = SpaceStore(manager: tilingManager, readOwnWindows: { OwnWindows.read() }, windowExists: SystemWindowServer.windowExists)
@@ -914,9 +914,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Windows of `scroll` spaces parked at the screen edge are put in view before TilingBud quits
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let layoutManager, !layoutManager.framesInView().isEmpty else { return .terminateNow }
+        let rowsOutOfView = layoutManager.map { !$0.framesInView().isEmpty } ?? false
+        guard rowsOutOfView || tilingManager?.hasParkedWindows == true else { return .terminateNow }
         Task {
-            await layoutManager.putInView()
+            // The windows of workspaces not shown first: a parked column of a row comes back to its place in the row
+            await tilingManager?.putWindowsBack()
+            await layoutManager?.putInView()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

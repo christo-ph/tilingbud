@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+//  VirtualSpaces.swift
+//  TilingBud
+//
+//  Workspaces of TilingBud's own as the space provider (`spaces = "virtual"`): each display keeps the one Mission
+//  Control space it shows, and TilingBud shows one of its workspaces there. The windows of the other workspaces wait at
+//  a lower corner of their display with a sliver in view. Switching, moving windows and creating or removing
+//  workspaces change the workspace store and then the frames to match it: a window is parked because its workspace is
+//  not shown, never because of where it is.
+//
+
+import CoreGraphics
+import Foundation
+import os
+
+/// Where the windows of a workspace that is not shown wait
+nonisolated enum WorkspaceParking {
+    /// What stays in view of a parked window: 1 pt at the side, 32 pt at the bottom, as the `scroll` layout parks its
+    /// columns; macOS pulls a window with less in view back
+    // macos-behavior: offscreen-clamp
+    static let strip = ScrollLayout.parkedStrip
+
+    /// How far a parked window may be from its place and still count as parked (Accessibility rounds)
+    static let tolerance: CGFloat = 2
+
+    /// A window of the given size parked in the lower right corner of a display, or in the lower left when only the
+    /// right side has a neighbouring display
+    static func parkedFrame(size: CGSize, edges: DisplayEdges) -> CGRect {
+        let parksLeft = edges.neighbours.contains(.right) && !edges.neighbours.contains(.left)
+        let x = parksLeft ? edges.screen.minX + strip.width - size.width : edges.screen.maxX - strip.width
+        return CGRect(x: x, y: edges.screen.maxY - strip.height, width: size.width, height: size.height)
+    }
+
+    /// A frame on a display: as it is while it overlaps the display, else centred on it at most the display's size
+    static func onDisplay(_ frame: CGRect, screen: CGRect) -> CGRect {
+        guard !frame.intersects(screen) else { return frame }
+        let size = CGSize(width: min(frame.width, screen.width), height: min(frame.height, screen.height))
+        return CGRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2, width: size.width, height: size.height)
+    }
+
+    /// Whether no more of a window than the strip is in view at a side of the display. macOS may keep a parked window
+    /// higher than asked (above a Dock at the bottom), which leaves the same strip in view.
+    // macos-behavior: offscreen-clamp
+    static func isParked(_ frame: CGRect, edges: DisplayEdges) -> Bool {
+        frame.minX >= edges.screen.maxX - strip.width - tolerance || frame.maxX <= edges.screen.minX + strip.width + tolerance
+    }
+}
+
+final class VirtualSpaces: SpaceProvider {
+
+    weak var host: SpaceHost?
+
+    private let focuser: WindowFocusing
+    private let focusHistory: SpaceFocusHistory
+    private let permissions: PermissionMonitor
+    private let memory: WorkspaceMemory
+    /// The edges of a display to park windows against, by display UUID
+    private let displayEdges: (String) -> DisplayEdges?
+    /// The window that gives a display the focus while it shows no window: Finder's desktop there
+    private let desktopWindow: (String) -> (id: Int, pid: Int)?
+
+    private var store = WorkspaceStore()
+    /// Whether the store was taken from the memory, which happens at the first listing
+    private var restoredFromMemory = false
+    /// The displays of the last listing, the main display first
+    private var displays: [WorkspaceDisplay] = []
+    /// The workspaces of the last listing
+    private var listed: [ListedSpace] = []
+    /// The windows of the last listing that belong to workspaces, as the window server reports them
+    private var windows: [Window] = []
+    /// When each window was last placed, so a listing read meanwhile does not count it as moved by its app
+    private var placedAt: [Int: ContinuousClock.Instant] = [:]
+    /// How often each parked window was parked again after its app moved it
+    private var reparks: [Int: Int] = [:]
+    /// Windows to park although they have a kept frame: macOS moved them to another display when theirs went away
+    private var awayFromHome: Set<Int> = []
+    /// The change that runs or was asked for last; the next one waits for it
+    private var lastChange: Task<Void, Never>?
+    /// Changes asked for and not done yet; a focus seen meanwhile may be one TilingBud caused
+    private var pendingChanges = 0
+    /// A listing asked for once a focus on a window parked just now can no longer be TilingBud's
+    private var focusRecheck: Task<Void, Never>?
+
+    /// How often a parked window is parked again before it is taken into the shown workspace
+    static let reparkLimit = 3
+    /// How long after a placement a listing may still show the window where it was, and with the focus it had (macOS
+    /// reports a new front process up to about a second late)
+    var placementEcho: Duration = .seconds(1)
+
+    private static let logger = Logger(subsystem: "com.quantor.TilingBud", category: "workspaces")
+
+    let capabilities: [Capability: CapabilityStatus] = [
+        .spaceSwitching: .available(mechanism: .spacesVirtual),
+        .spaceManagement: .available(mechanism: .spacesVirtual),
+        .windowMove: .available(mechanism: .spacesVirtual)
+    ]
+    /// Moving windows between workspaces needs Accessibility only, which the fixed needs hold
+    let moveNeeds: [SystemRequirements.Need] = []
+    /// A workspace holds each window once; a window on every workspace is not offered
+    let onAllSpacesStatus = CapabilityStatus.unavailable(code: .allSpacesVirtual)
+
+    var onSpaceSwitchStarting: ((_ spaceID: Int, _ focusWindowID: Int?) -> Void)?
+    var onSpaceSwitchEnded: (() -> Void)?
+    /// A switch only moves windows, so it never fails to arrive the way a Mission Control switch can
+    var onSpaceSwitchTrouble: (() -> Void)?
+    /// A switch never moves the pointer
+    var pointerFollowsFocus = false
+
+    init(focuser: WindowFocusing, focusHistory: SpaceFocusHistory, permissions: PermissionMonitor,
+         memory: WorkspaceMemory, displayEdges: @escaping (String) -> DisplayEdges?,
+         desktopWindow: @escaping (String) -> (id: Int, pid: Int)?) {
+        self.focuser = focuser
+        self.focusHistory = focusHistory
+        self.permissions = permissions
+        self.memory = memory
+        self.displayEdges = displayEdges
+        self.desktopWindow = desktopWindow
+    }
+
+    // MARK: - Listing
+
+    func present(_ listed: [ListedSpace], windows: [Window]) -> (listed: [ListedSpace], windows: [Window]) {
+        let before = displays
+        displays = Self.displays(in: listed)
+        keepFramesOfDisplaysThatWent(from: before)
+        // The desktop each display shows; windows on the other Mission Control spaces are left alone
+        let shownDesktops = Dictionary(listed.filter { $0.space.isVisible && $0.displayLocalIndex != nil }
+            .map { ($0.space.id, $0.displayIdentifier) }, uniquingKeysWith: { first, _ in first })
+        let own = windows.filter { shownDesktops[$0.space] != nil }
+        if !restoredFromMemory {
+            restoredFromMemory = true
+            store = memory.state.restored(for: own.map(Self.remembered))
+        }
+        store.settle(displays: displays)
+        store.keepOnly(windows: Set(windows.map(\.id)))
+        // A new window joins the workspace shown on its display
+        for window in own where !window.isSticky && store.workspace(ofWindow: window.id) == nil {
+            if let display = shownDesktops[window.space], let shown = store.shown[display] { store.assign(window.id, to: shown) }
+        }
+        self.windows = own
+        self.listed = store.spaces(on: displays).map {
+            ListedSpace(space: $0, displayIdentifier: $0.displayIdentifier ?? "", displayLocalIndex: $0.displayPosition)
+        }
+        let presented = own.compactMap { window -> Window? in
+            let workspace = window.isSticky ? shownDesktops[window.space].flatMap { store.shown[$0] } : store.workspace(ofWindow: window.id)
+            guard let workspace else { return nil }
+            let moved = window.withSpace(WorkspaceStore.spaceID(of: workspace))
+            return store.isShown(workspace, among: displays) || window.state != .shown ? moved : moved.withState(.otherSpace)
+        }
+        remember()
+        // Read listings come often, so what they ask for runs after the listing, one change at a time
+        if let focused = focusedFromOutside() {
+            // ⌘Tab, a Dock click, a notification or another app gave a parked window the focus: its workspace comes
+            enqueue { await self.show(focused.workspace, focusing: focused.window) }
+        } else if !placements(checkingReparks: true).isEmpty {
+            // Parks what is not parked yet (a new display, a crash before) and what an app moved
+            enqueue { await self.matchFrames(checkingReparks: true) }
+        }
+        return (self.listed, presented)
+    }
+
+    /// The windows of a workspace shown on a display that went away keep where they were there, for when it comes back;
+    /// macOS moved them to another display, where they are parked
+    private func keepFramesOfDisplaysThatWent(from before: [WorkspaceDisplay]) {
+        let connected = Set(displays.map(\.identifier))
+        for display in before where !connected.contains(display.identifier) {
+            guard let shown = store.shown[display.identifier] else { continue }
+            for window in windows where store.workspace(ofWindow: window.id) == shown && store.keptFrames[window.id] == nil {
+                store.keptFrames[window.id] = window.cgFrame
+                awayFromHome.insert(window.id)
+            }
+        }
+    }
+
+    /// A parked window that has the focus while no change of TilingBud's runs, and that TilingBud did not park just now
+    /// (it keeps the focus until the workspace shown in its place focuses one of its own)
+    private func focusedFromOutside() -> (window: Window, workspace: Int)? {
+        guard pendingChanges == 0, let focused = windows.first(where: \.hasFocus), !focused.isSticky,
+              let workspace = store.workspace(ofWindow: focused.id), !store.isShown(workspace, among: displays) else { return nil }
+        if let placed = placedAt[focused.id], ContinuousClock.now - placed <= placementEcho {
+            // Read again when it can no longer be the focus the window had before TilingBud parked it: a Command-Tab
+            // right after a switch brings no other event
+            if focusRecheck == nil {
+                let wait = placementEcho - (ContinuousClock.now - placed)
+                focusRecheck = Task { [weak self] in
+                    try? await Task.sleep(for: wait + .milliseconds(50))
+                    self?.focusRecheck = nil
+                    self?.host?.snapshotChanged()
+                    _ = await self?.host?.currentSnapshot()
+                }
+            }
+            return nil
+        }
+        return (focused, workspace)
+    }
+
+    /// The displays of a listing in its order, each with whether one of its spaces has the focus
+    private static func displays(in listed: [ListedSpace]) -> [WorkspaceDisplay] {
+        var displays: [WorkspaceDisplay] = []
+        for entry in listed {
+            if let index = displays.firstIndex(where: { $0.identifier == entry.displayIdentifier }) {
+                displays[index].hasFocus = displays[index].hasFocus || entry.space.hasFocus
+            } else {
+                displays.append(WorkspaceDisplay(identifier: entry.displayIdentifier, number: entry.space.display, hasFocus: entry.space.hasFocus))
+            }
+        }
+        return displays
+    }
+
+    private static func remembered(_ window: Window) -> WorkspaceWindow {
+        WorkspaceWindow(id: window.id, app: window.app, title: window.title, frame: window.cgFrame)
+    }
+
+    /// Keeps the workspaces and where each window is, or for a parked one where it was
+    private func remember(now: Bool = false) {
+        let state = WorkspaceState(store: store, windows: windows.filter { store.workspace(ofWindow: $0.id) != nil }.map { window in
+            WorkspaceWindow(id: window.id, app: window.app, title: window.title, frame: store.keptFrames[window.id] ?? window.cgFrame)
+        })
+        if now { memory.rememberNow(state) } else { memory.remember(state) }
+    }
+
+    func lastWindow(onSpace spaceID: Int) -> SpaceFocusHistory.Entry? {
+        guard let workspace = WorkspaceStore.workspace(ofSpaceID: spaceID),
+              let last = focusHistory.lastFocused(onSpace: spaceID),
+              store.workspace(ofWindow: last.windowID) == workspace,
+              windows.contains(where: { $0.id == last.windowID }) else { return nil }
+        return last
+    }
+
+    // MARK: - Frames
+
+    /// Where a window goes to make the screen match the store
+    private enum Placement {
+        /// Back where it was before it was parked, on its workspace's display
+        case back(CGRect)
+        /// Parked; `from` is where it is now, kept unless it was parked before
+        case parked(CGRect, from: CGRect)
+        /// Parked again after its app moved it
+        case parkedAgain(CGRect)
+    }
+
+    /// The windows of shown workspaces go where they were before they were parked, on their workspace's display, and the
+    /// others are parked. With `checkingReparks`, a parked window that its app moved is parked again.
+    private func placements(checkingReparks: Bool) -> [Int: Placement] {
+        var placements: [Int: Placement] = [:]
+        let now = ContinuousClock.now
+        for window in windows where !window.isSticky && window.state == .shown {
+            guard let workspace = store.workspace(ofWindow: window.id),
+                  let display = store.display(of: workspace, among: displays),
+                  let edges = displayEdges(display) else { continue }
+            let frame = window.cgFrame
+            let kept = store.keptFrames[window.id]
+            if store.isShown(workspace, among: displays) {
+                if let kept {
+                    placements[window.id] = .back(WorkspaceParking.onDisplay(kept, screen: edges.screen))
+                } else if !frame.intersects(edges.screen) {
+                    placements[window.id] = .back(WorkspaceParking.onDisplay(frame, screen: edges.screen))
+                }
+                continue
+            }
+            let parked = WorkspaceParking.parkedFrame(size: (kept ?? frame).size, edges: edges)
+            if kept == nil || !frame.intersects(edges.screen) || awayFromHome.contains(window.id) {
+                placements[window.id] = .parked(parked, from: frame)
+            } else if checkingReparks, !WorkspaceParking.isParked(frame, edges: edges),
+                      placedAt[window.id].map({ now - $0 > placementEcho }) ?? true {
+                placements[window.id] = .parkedAgain(parked)
+            }
+        }
+        return placements
+    }
+
+    /// Moves the windows to their places, after keeping where each window that gets parked was: first the windows that
+    /// come back, then those that go, so a display never shows no window between the two
+    private func matchFrames(checkingReparks: Bool) async {
+        var back: [Int: CGRect] = [:]
+        var frames: [Int: CGRect] = [:]
+        for (id, placement) in placements(checkingReparks: checkingReparks) {
+            switch placement {
+            case .back(let frame):
+                store.keptFrames[id] = nil
+                awayFromHome.remove(id)
+                reparks[id] = nil
+                back[id] = frame
+            case .parked(let frame, let from):
+                if store.keptFrames[id] == nil { store.keptFrames[id] = from }
+                awayFromHome.remove(id)
+                frames[id] = frame
+            case .parkedAgain(let frame):
+                reparks[id, default: 0] += 1
+                if reparks[id, default: 0] > Self.reparkLimit, let workspace = store.workspace(ofWindow: id),
+                   let display = store.display(of: workspace, among: displays), let shown = store.shown[display] {
+                    // An app that keeps its window on screen: the window joins the workspace shown there
+                    Self.logger.info("window \(id, privacy: .public) keeps leaving its parked place: it joins the shown workspace")
+                    store.assign(id, to: shown)
+                    store.keptFrames[id] = nil
+                    reparks[id] = nil
+                } else {
+                    frames[id] = frame
+                }
+            }
+        }
+        // Kept before the windows go: after a crash the next start finds them
+        remember(now: true)
+        guard !back.isEmpty || !frames.isEmpty else { return }
+        let placed = ContinuousClock.now
+        for id in Array(back.keys) + Array(frames.keys) { placedAt[id] = placed }
+        if !back.isEmpty { await host?.place(back) }
+        if !frames.isEmpty { await host?.place(frames) }
+        host?.snapshotChanged()
+    }
+
+    /// Runs changes one after the other: each reads the frames the one before left
+    private func serially<T>(_ change: @escaping () async throws -> T) async throws -> T {
+        let previous = lastChange
+        pendingChanges += 1
+        let task = Task { () async throws -> T in
+            defer { self.pendingChanges -= 1 }
+            await previous?.value
+            return try await change()
+        }
+        lastChange = Task { _ = try? await task.value }
+        return try await task.value
+    }
+
+    /// A change a listing asks for, run after the changes before it
+    private func enqueue(_ change: @escaping () async -> Void) {
+        pendingChanges += 1
+        lastChange = Task { [previous = lastChange] in
+            defer { self.pendingChanges -= 1 }
+            await previous?.value
+            await change()
+        }
+    }
+
+    /// Reads the listing again, so the store and the windows are those of now
+    private func refresh() async {
+        host?.snapshotChanged()
+        _ = await host?.currentSnapshot()
+    }
+
+    // MARK: - Showing
+
+    func switchToSpace(index: Int) async throws {
+        if let denied = permissions.error(requiring: .accessibility) { throw denied }
+        try await serially {
+            await self.refresh()
+            guard let target = self.listed.first(where: { $0.space.index == index }),
+                  let workspace = WorkspaceStore.workspace(ofSpaceID: target.space.id) else {
+                throw TilingManagerError.invalidTarget("Space \(index) does not exist")
+            }
+            await self.show(workspace, focusing: nil)
+        }
+    }
+
+    func focusOnOtherSpace(_ window: Window, origin: Space?, generation: Int) async throws {
+        try await serially {
+            guard let workspace = WorkspaceStore.workspace(ofSpaceID: window.space) else {
+                throw TilingManagerError.invalidTarget("Space \(window.space) does not exist")
+            }
+            await self.show(workspace, focusing: window)
+        }
+        try await host?.repeatFocusUntilItHolds(window, generation: generation)
+    }
+
+    /// Shows a workspace on its display: its windows back, the windows of the one shown there before parked, then the
+    /// focus to the given window, else to the workspace's last active one, else its front window, else the display's
+    /// desktop, so no parked window keeps it
+    private func show(_ workspace: Int, focusing window: Window?) async {
+        guard let display = store.display(of: workspace, among: displays) else { return }
+        let spaceID = WorkspaceStore.spaceID(of: workspace)
+        let focusTarget = window.map { (id: $0.id, pid: $0.pid) }
+            ?? lastWindow(onSpace: spaceID).map { (id: $0.windowID, pid: $0.pid) }
+            ?? windows.first { store.workspace(ofWindow: $0.id) == workspace && $0.state == .shown }.map { (id: $0.id, pid: $0.pid) }
+        if store.show(workspace, among: displays) != nil {
+            onSpaceSwitchStarting?(spaceID, focusTarget?.id)
+            defer { onSpaceSwitchEnded?() }
+            await matchFrames(checkingReparks: false)
+        } else if window == nil, displays.first(where: { $0.identifier == display })?.hasFocus == true {
+            return   // shown already where the focus is
+        }
+        guard let target = focusTarget ?? desktopWindow(display) else { return }
+        try? focuser.focus(FocusRequest(windowID: target.id, pid: target.pid, onOtherSpace: false,
+                                        originSpaceID: nil, originFrontPid: nil))
+    }
+
+    // MARK: - Quitting
+
+    var hasParkedWindows: Bool { !store.keptFrames.isEmpty }
+
+    func putWindowsBack() async {
+        _ = try? await serially {
+            var frames: [Int: CGRect] = [:]
+            for (id, kept) in self.store.keptFrames {
+                let screen = self.store.workspace(ofWindow: id).flatMap { self.store.display(of: $0, among: self.displays) }
+                    .flatMap(self.displayEdges)?.screen
+                frames[id] = screen.map { WorkspaceParking.onDisplay(kept, screen: $0) } ?? kept
+            }
+            // The workspaces stay: the next start parks the windows of those not shown again
+            self.store.keptFrames = [:]
+            self.remember(now: true)
+            await self.host?.place(frames)
+        }
+    }
+
+    // MARK: - Moving windows
+
+    func move(windowIDs: [Int], toSpace spaceID: Int, follow: Bool) async throws -> [Int: WindowMoveResult] {
+        try await serially {
+            await self.refresh()
+            guard let target = WorkspaceStore.workspace(ofSpaceID: spaceID),
+                  self.store.workspaces.contains(where: { $0.id == target }) else {
+                throw TilingManagerError.invalidTarget("Space \(spaceID) does not exist")
+            }
+            let moving = self.windows.filter { windowIDs.contains($0.id) }
+            guard !moving.isEmpty else { throw TilingManagerError.windowNotFound }
+            if let sticky = moving.first(where: \.isSticky) {
+                throw TilingManagerError.invalidTarget("Window \(sticky.id) is on all spaces")
+            }
+            for window in moving { self.store.assign(window.id, to: target) }
+            await self.matchFrames(checkingReparks: false)
+            if follow { await self.show(target, focusing: nil) }
+            return Dictionary(moving.map { ($0.id, WindowMoveResult.moved) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+
+    /// Every window of a workspace is on the one Mission Control space of its display, so none has to go along
+    func letHiddenWindowsGoAlong(in snapshot: SpaceSnapshot) async {}
+
+    // MARK: - Workspaces
+
+    func createSpace(onDisplay displayPosition: Int?) async throws -> Int {
+        try await serially {
+            await self.refresh()
+            let display = displayPosition.map { position in self.displays.first { $0.number == position } }
+                ?? self.displays.first(where: \.hasFocus) ?? self.displays.first
+            guard let display else { throw TilingManagerError.invalidTarget("Display \(displayPosition ?? 1) does not exist") }
+            let workspace = self.store.create(on: display.identifier)
+            self.remember()
+            self.host?.snapshotChanged()
+            return WorkspaceStore.spaceID(of: workspace)
+        }
+    }
+
+    func destroySpace(id: Int) async throws {
+        try await serially {
+            await self.refresh()
+            guard let workspace = WorkspaceStore.workspace(ofSpaceID: id),
+                  self.store.workspaces.contains(where: { $0.id == workspace }) else {
+                throw TilingManagerError.invalidTarget("Space \(id) does not exist")
+            }
+            guard self.store.remove(workspace, among: self.displays) != nil else {
+                throw TilingManagerError.invalidTarget("The last space of a display cannot be removed")
+            }
+            await self.matchFrames(checkingReparks: false)
+            self.remember()
+            self.host?.snapshotChanged()
+        }
+    }
+
+    func moveSpace(id: Int, toDisplay identifier: String) async throws {
+        try await serially {
+            await self.refresh()
+            guard let workspace = WorkspaceStore.workspace(ofSpaceID: id),
+                  self.store.workspaces.contains(where: { $0.id == workspace }) else {
+                throw TilingManagerError.invalidTarget("Space \(id) does not exist")
+            }
+            guard let display = self.displays.first(where: { $0.identifier.caseInsensitiveCompare(identifier) == .orderedSame }) else {
+                throw TilingManagerError.invalidTarget("Display \(identifier) is not connected")
+            }
+            guard self.store.display(of: workspace, among: self.displays) != display.identifier else { return }
+            self.store.moveHome(of: workspace, to: display.identifier)
+            self.store.settle(displays: self.displays)
+            await self.matchFrames(checkingReparks: false)
+            self.remember()
+            self.host?.snapshotChanged()
+        }
+    }
+
+    func moveSpace(id: Int, toPosition position: Int) async throws {
+        try await serially {
+            await self.refresh()
+            guard let workspace = WorkspaceStore.workspace(ofSpaceID: id),
+                  self.store.workspaces.contains(where: { $0.id == workspace }) else {
+                throw TilingManagerError.invalidTarget("Space \(id) does not exist")
+            }
+            self.store.move(workspace, toPosition: position, among: self.displays)
+            self.remember()
+            self.host?.snapshotChanged()
+        }
+    }
+
+    /// Creating and removing workspaces needs no Mission Control, so it cannot fail on a macOS build
+    func retrySpaceEditing() {}
+
+    /// A workspace whose display is away is listed on the main display by itself; no space stands in for it
+    func lendIdentity(_ stableID: String?, toSpace ownStableID: String) {}
+
+    func setApplicationOnAllSpaces(pid: Int, enabled: Bool, restoreSpaceID: Int?) async throws {
+        throw TilingManagerError.unsupported
+    }
+}

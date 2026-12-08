@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+//  VirtualSpacesTests.swift
+//  TilingBudTests
+//
+//  Workspaces of TilingBud's own: what the listing shows, switching, moving windows, removing workspaces and finding
+//  the windows again after a crash, with a fake backend that records the frames it is asked to set.
+//
+
+import XCTest
+@testable import TilingBud
+
+private let mainScreen = CGRect(x: 0, y: 0, width: 1000, height: 800)
+private let sideScreen = CGRect(x: 1000, y: 0, width: 1000, height: 800)
+
+private func edges(_ display: String) -> DisplayEdges? {
+    switch display {
+    case "MAIN": return DisplayEdges(screen: mainScreen, neighbours: [.right])
+    case "SIDE": return DisplayEdges(screen: sideScreen, neighbours: [.left])
+    default: return nil
+    }
+}
+
+private func window(_ id: Int, space: Int, x: Double = 100, app: String = "Notes") -> Window {
+    Window(id: id, pid: id * 10, app: app, title: "Window \(id)", space: space,
+           frame: Window.WindowFrame(x: x, y: 100, w: 400, h: 300), hasFocus: false, state: .shown, isSticky: false)
+}
+
+private func desktop(_ id: Int, display: Int, identifier: String, shown: Bool, focused: Bool = false) -> ListedSpace {
+    ListedSpace(space: Space(id: id, index: id, label: "", type: .bsp, display: display, hasFocus: focused, isVisible: shown),
+                displayIdentifier: identifier, displayLocalIndex: 1)
+}
+
+/// The backend: the window server's listing, the frames asked for applied at once
+@MainActor
+private final class FakeHost: SpaceHost {
+    var listed: [ListedSpace]
+    var windows: [Window]
+    private(set) var placed: [[Int: CGRect]] = []
+    weak var spaces: VirtualSpaces?
+    private(set) var presented: (listed: [ListedSpace], windows: [Window]) = ([], [])
+
+    init(listed: [ListedSpace], windows: [Window]) {
+        self.listed = listed
+        self.windows = windows
+    }
+
+    @discardableResult
+    func read() -> (listed: [ListedSpace], windows: [Window]) {
+        presented = spaces?.present(listed, windows: windows) ?? ([], [])
+        return presented
+    }
+
+    func currentSnapshot() async -> (spaces: [Space], windows: [Window]) {
+        read()
+        return (presented.listed.map(\.space), presented.windows)
+    }
+
+    func snapshotChanged() {}
+
+    func place(_ frames: [Int: CGRect]) async {
+        placed.append(frames)
+        windows = windows.map { window in
+            guard let frame = frames[window.id] else { return window }
+            return Window(id: window.id, pid: window.pid, app: window.app, title: window.title, space: window.space,
+                          frame: Window.WindowFrame(x: frame.minX, y: frame.minY, w: frame.width, h: frame.height),
+                          hasFocus: window.hasFocus, state: window.state, isSticky: window.isSticky)
+        }
+    }
+
+    func repeatFocusUntilItHolds(_ window: Window, generation: Int) async throws {}
+
+    func frame(of id: Int) -> CGRect? { windows.first { $0.id == id }?.cgFrame }
+    func presentedWindow(_ id: Int) -> Window? { presented.windows.first { $0.id == id } }
+}
+
+private final class Focuser: WindowFocusing {
+    private(set) var focused: [Int] = []
+    func focus(_ request: FocusRequest) throws { focused.append(request.windowID) }
+}
+
+@MainActor
+final class VirtualSpacesTests: XCTestCase {
+
+    private var host: FakeHost!
+    private var focuser: Focuser!
+    private var spaces: VirtualSpaces!
+    private var focusHistory: SpaceFocusHistory!
+
+    /// The main display shows desktop 1 with windows 10 and 12 (desktop 2 is in the background with window 30), the side
+    /// display shows desktop 5 with window 11
+    private func make(memory: WorkspaceMemory? = nil) {
+        host = FakeHost(
+            listed: [desktop(1, display: 1, identifier: "MAIN", shown: true, focused: true),
+                     desktop(2, display: 1, identifier: "MAIN", shown: false),
+                     desktop(5, display: 2, identifier: "SIDE", shown: true)],
+            windows: [window(10, space: 1), window(12, space: 1, x: 500), window(30, space: 2), window(11, space: 5, x: 1100)])
+        focuser = Focuser()
+        let granted = PermissionMonitor(system: PermissionMonitor.System(
+            isAccessibilityGranted: { true }, isScreenRecordingGranted: { false }, probeAccessibility: { .working },
+            promptForAccessibility: {}, promptForScreenRecording: {}, resetAccessibilityEntry: { true }))
+        focusHistory = SpaceFocusHistory()
+        spaces = VirtualSpaces(focuser: focuser, focusHistory: focusHistory, permissions: granted, memory: memory ?? WorkspaceMemory(file: nil),
+                               displayEdges: edges, desktopWindow: { $0 == "MAIN" ? (id: 99, pid: 990) : nil })
+        spaces.host = host
+        host.spaces = spaces
+    }
+
+    /// Lets the frame matching that a listing started run
+    private func letTheListingMatchFrames() async {
+        for _ in 0..<50 { await Task.yield() }
+    }
+
+    private let first = WorkspaceStore.spaceID(of: 1)
+    private let side = WorkspaceStore.spaceID(of: 2)
+
+    func testEachDisplayGetsAWorkspaceWithTheWindowsOfItsShownDesktop() {
+        make()
+        let read = host.read()
+        XCTAssertEqual(read.listed.map(\.space.id), [first, side])
+        XCTAssertEqual(read.listed.map(\.displayIdentifier), ["MAIN", "SIDE"])
+        XCTAssertEqual(read.listed.map(\.space.hasFocus), [true, false])
+        XCTAssertEqual(read.windows.map(\.id), [10, 12, 11], "window 30 is on another Mission Control space and left alone")
+        XCTAssertEqual(read.windows.map(\.space), [first, first, side])
+        XCTAssertTrue(host.placed.isEmpty, "no window moved")
+        XCTAssertEqual(spaces.capabilities[.spaceSwitching]?.code, .spacesVirtual)
+    }
+
+    func testAWindowMovedToAHiddenWorkspaceIsParkedAndComesBackWhenItIsShown() async throws {
+        make()
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [10], toSpace: third, follow: false)
+
+        let parked = WorkspaceParking.parkedFrame(size: CGSize(width: 400, height: 300), edges: edges("MAIN")!)
+        XCTAssertEqual(parked, CGRect(x: -399, y: 768, width: 400, height: 300), "lower left: the right side has a neighbour")
+        XCTAssertEqual(host.frame(of: 10), parked)
+        host.read()
+        XCTAssertEqual(host.presentedWindow(10)?.space, third)
+        XCTAssertEqual(host.presentedWindow(10)?.state, .otherSpace)
+
+        let index = try XCTUnwrap(host.presented.listed.first { $0.space.id == third }?.space.index)
+        try await spaces.switchToSpace(index: index)
+        XCTAssertEqual(host.frame(of: 10), CGRect(x: 100, y: 100, width: 400, height: 300), "back where it was")
+        XCTAssertEqual(host.frame(of: 12), parked, "the workspace shown before is parked")
+        XCTAssertEqual(host.frame(of: 11), CGRect(x: 1100, y: 100, width: 400, height: 300), "the other display keeps its workspace")
+        host.read()
+        XCTAssertEqual(host.presented.listed.filter(\.space.isVisible).map(\.space.id), [third, side])
+    }
+
+    private func index(of spaceID: Int) -> Int {
+        host.read().listed.first { $0.space.id == spaceID }?.space.index ?? 0
+    }
+
+    func testShowingBringsItsWindowsBackBeforeParkingAndFocusesItsLastActiveWindow() async throws {
+        make()
+        focusHistory.record(host.read().windows.map { $0.id == 12 ? $0.withFocus(true) : $0 })
+        let third = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [10], toSpace: third, follow: false)
+        try await spaces.switchToSpace(index: index(of: third))
+        XCTAssertEqual(focuser.focused.last, 10, "its front window: none was active there yet")
+
+        let before = host.placed.count
+        try await spaces.switchToSpace(index: index(of: first))
+        XCTAssertEqual(host.placed[before...].map { $0.keys.sorted() }, [[12], [10]], "the window that comes back first, then the one that goes")
+        XCTAssertEqual(focuser.focused.last, 12, "the window last active there")
+    }
+
+    func testAnEmptyWorkspaceGivesTheDisplaysDesktopTheFocus() async throws {
+        make()
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        try await spaces.switchToSpace(index: index(of: third))
+        XCTAssertEqual(focuser.focused, [99])
+        XCTAssertEqual(host.frame(of: 10)?.minX, -399)
+        XCTAssertEqual(host.frame(of: 12)?.minX, -399)
+    }
+
+    func testFocusingAParkedWindowShowsItsWorkspace() async throws {
+        make()
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [10], toSpace: third, follow: false)
+        let parked = try XCTUnwrap(host.read().windows.first { $0.id == 10 })
+        try await spaces.focusOnOtherSpace(parked, origin: nil, generation: 1)
+        XCTAssertEqual(host.frame(of: 10), CGRect(x: 100, y: 100, width: 400, height: 300))
+        XCTAssertEqual(focuser.focused.last, 10)
+        XCTAssertEqual(host.read().listed.filter(\.space.isVisible).map(\.space.id), [third, side])
+    }
+
+    func testQuittingPutsEveryWindowBackAndTheNextStartParksThemAgain() async throws {
+        let memory = WorkspaceMemory(file: nil)
+        make(memory: memory)
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [10], toSpace: third, follow: false)
+        XCTAssertTrue(spaces.hasParkedWindows)
+        await spaces.putWindowsBack()
+        XCTAssertEqual(host.frame(of: 10), CGRect(x: 100, y: 100, width: 400, height: 300))
+        XCTAssertFalse(spaces.hasParkedWindows)
+
+        let windowsAtQuit = host.windows
+        make(memory: memory)
+        host.windows = windowsAtQuit
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertEqual(host.frame(of: 10)?.minX, -399, "its workspace is not shown")
+        XCTAssertEqual(host.presentedWindow(10)?.space, third)
+    }
+
+    func testAWorkspaceMovedToAnotherDisplayTakesItsParkedWindowsThere() async throws {
+        make()
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [10], toSpace: third, follow: false)
+        try await spaces.moveSpace(id: third, toDisplay: "SIDE")
+        XCTAssertEqual(host.frame(of: 10)?.minX, 1999, "parked at the side display's free right side")
+        XCTAssertEqual(host.read().listed.filter { $0.displayIdentifier == "SIDE" }.map(\.space.id), [side, third])
+        try await spaces.switchToSpace(index: index(of: third))
+        XCTAssertEqual(host.frame(of: 10), CGRect(x: 1300, y: 250, width: 400, height: 300), "shown there, centred")
+    }
+
+    private func focus(_ id: Int) {
+        host.windows = host.windows.map { $0.withFocus($0.id == id) }
+    }
+
+    func testAParkedWindowThatGetsTheFocusFromOutsideShowsItsWorkspace() async throws {
+        make()
+        spaces.placementEcho = .zero
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [10], toSpace: third, follow: false)
+        focus(10)   // Command-Tab to its app
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertEqual(host.frame(of: 10), CGRect(x: 100, y: 100, width: 400, height: 300))
+        XCTAssertEqual(host.frame(of: 12)?.minX, -399)
+        XCTAssertEqual(host.read().listed.filter(\.space.isVisible).map(\.space.id), [third, side])
+    }
+
+    func testAFocusFromOutsideRightAfterASwitchIsSeenOnceItCanNoLongerBeTheOldFocus() async throws {
+        make()
+        spaces.placementEcho = .milliseconds(100)
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        try await spaces.switchToSpace(index: index(of: third))
+        focus(12)   // Command-Tab to window 12, parked just now
+        host.read()
+        XCTAssertEqual(host.presented.listed.filter(\.space.isVisible).map(\.space.id), [third, side], "not yet")
+        try await Task.sleep(for: .milliseconds(300))
+        await letTheListingMatchFrames()
+        XCTAssertEqual(host.read().listed.filter(\.space.isVisible).map(\.space.id), [first, side])
+        XCTAssertEqual(host.frame(of: 12), CGRect(x: 500, y: 100, width: 400, height: 300))
+    }
+
+    func testTheFocusAParkedWindowKeepsRightAfterASwitchIsNoFocusFromOutside() async throws {
+        make()
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        focus(12)
+        try await spaces.switchToSpace(index: index(of: third))
+        host.read()   // macOS still reports window 12 in front
+        focus(99)     // and a moment later the desktop the switch focused
+        await letTheListingMatchFrames()
+        XCTAssertEqual(host.read().listed.filter(\.space.isVisible).map(\.space.id), [third, side])
+        XCTAssertEqual(host.frame(of: 12)?.minX, -399)
+    }
+
+    func testAWindowInNativeFullScreenLeavesItsWorkspaceAndComesBack() {
+        make()
+        host.read()
+        // Window 10 goes into full screen: its own Mission Control space, shown on the main display
+        host.listed = [desktop(1, display: 1, identifier: "MAIN", shown: false),
+                       desktop(2, display: 1, identifier: "MAIN", shown: false),
+                       ListedSpace(space: Space(id: 9, index: 3, label: "", type: .fullscreen, display: 1, hasFocus: true, isVisible: true),
+                                   displayIdentifier: "MAIN", displayLocalIndex: nil),
+                       desktop(5, display: 2, identifier: "SIDE", shown: true)]
+        host.windows[0] = window(10, space: 9)
+        XCTAssertEqual(host.read().windows.map(\.id), [11], "the main display shows no workspace's window")
+        XCTAssertEqual(host.presented.listed.map(\.space.id), [first, side], "the workspaces stay")
+
+        host.listed[0] = desktop(1, display: 1, identifier: "MAIN", shown: true, focused: true)
+        host.listed.remove(at: 2)
+        host.windows[0] = window(10, space: 1)
+        XCTAssertEqual(host.read().windows.first { $0.id == 10 }?.space, first, "back in its workspace")
+        XCTAssertTrue(host.placed.isEmpty)
+    }
+
+    func testWorkspacesOfAnUnpluggedDisplayWaitParkedOnTheMainDisplayAndGoBackWhereTheyWere() async throws {
+        make()
+        host.read()
+        let sideListing = host.listed[2]
+        // Unplugged: macOS moves window 11 onto the main display's shown desktop
+        host.listed.remove(at: 2)
+        host.windows[3] = window(11, space: 1, x: 300)
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertEqual(host.presented.listed.map(\.space.id), [first, side], "listed on the main display after its own")
+        XCTAssertEqual(host.presented.listed.map(\.space.displayPosition), [1, 2])
+        XCTAssertEqual(host.frame(of: 11)?.minX, -399, "parked there: the main display keeps showing its own workspace")
+        XCTAssertEqual(host.frame(of: 10), CGRect(x: 100, y: 100, width: 400, height: 300))
+
+        // Plugged in again: macOS leaves the window where it is
+        host.listed.append(sideListing)
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertEqual(host.frame(of: 11), CGRect(x: 1100, y: 100, width: 400, height: 300), "back where it was on its display")
+        XCTAssertEqual(host.read().listed.filter(\.space.isVisible).map(\.space.id), [first, side])
+    }
+
+    func testAParkedWindowMacOSKeepsHigherThanAskedCountsAsParked() async throws {
+        make()
+        spaces.placementEcho = .zero
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [10], toSpace: third, follow: false)
+        let placements = host.placed.count
+        await host.place([10: CGRect(x: -399, y: 658, width: 400, height: 300)])   // kept above the Dock
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertEqual(host.placed.count, placements + 1, "not parked again: only the strip at the side is in view")
+    }
+
+    func testColumnsTheScrollLayoutParkedStayWithTheLayout() async throws {
+        make()
+        host.windows[1] = window(12, space: 1, x: 999)   // a column parked at the right side with 1 pt in view
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.placed.isEmpty, "a column of the shown workspace is the layout's")
+
+        let third = try await spaces.createSpace(onDisplay: 1)
+        host.read()
+        let index = { (id: Int) in self.host.presented.listed.first { $0.space.id == id }?.space.index ?? 0 }
+        try await spaces.switchToSpace(index: index(third))
+        XCTAssertEqual(host.frame(of: 12)?.minX, -399, "parked with its workspace")
+        try await spaces.switchToSpace(index: index(first))
+        XCTAssertEqual(host.frame(of: 12), CGRect(x: 999, y: 100, width: 400, height: 300), "the row is as it was")
+    }
+
+    func testAWorkspaceOnAnotherDisplayParksThereAndShowsThere() async throws {
+        make()
+        host.read()
+        let onSide = try await spaces.createSpace(onDisplay: 2)
+        _ = try await spaces.move(windowIDs: [10], toSpace: onSide, follow: true)
+        XCTAssertEqual(host.frame(of: 10), CGRect(x: 1300, y: 250, width: 400, height: 300),
+                       "shown on the side display, centred as it was not on it")
+        XCTAssertEqual(host.frame(of: 11)?.minX, 1999, "the side display's workspace parks at its free right side")
+        XCTAssertEqual(host.frame(of: 12), CGRect(x: 500, y: 100, width: 400, height: 300), "the main display is untouched")
+    }
+
+    func testRemovingAWorkspaceBringsItsWindowsToTheShownOne() async throws {
+        make()
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [10], toSpace: third, follow: false)
+        try await spaces.destroySpace(id: third)
+        XCTAssertEqual(host.frame(of: 10), CGRect(x: 100, y: 100, width: 400, height: 300))
+        host.read()
+        XCTAssertEqual(host.presentedWindow(10)?.space, first)
+        XCTAssertEqual(host.presentedWindow(10)?.state, .shown)
+        do {
+            try await spaces.destroySpace(id: first)
+            XCTFail("the last workspace of a display stays")
+        } catch TilingManagerError.invalidTarget {}
+    }
+
+    func testAParkedWindowItsAppMovesIsParkedAgainAndAtLastJoinsTheShownWorkspace() async throws {
+        make()
+        spaces.placementEcho = .zero
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [10], toSpace: third, follow: false)
+        for round in 1...(VirtualSpaces.reparkLimit + 1) {
+            await host.place([10: CGRect(x: 200, y: 200, width: 400, height: 300)])   // the app puts it back on screen
+            host.read()
+            await letTheListingMatchFrames()
+            if round <= VirtualSpaces.reparkLimit {
+                XCTAssertEqual(host.frame(of: 10)?.minX, -399, "parked again, round \(round)")
+            }
+        }
+        XCTAssertEqual(host.frame(of: 10), CGRect(x: 200, y: 200, width: 400, height: 300), "left where its app keeps it")
+        host.read()
+        XCTAssertEqual(host.presentedWindow(10)?.space, first, "it joined the shown workspace")
+    }
+
+    func testAfterACrashTheWindowsAreParkedAndPutBackAsTheMemoryKeptThem() async {
+        // Before the crash: workspace 3 shown with window 12 brought back from its parked place, and window 10 in the
+        // hidden workspace 1 still on screen
+        var state = WorkspaceState()
+        state.store.create(on: "MAIN")
+        state.store.create(on: "SIDE")
+        state.store.create(on: "MAIN")
+        state.store.settle(displays: [WorkspaceDisplay(identifier: "MAIN", number: 1), WorkspaceDisplay(identifier: "SIDE", number: 2)])
+        _ = state.store.show(3, among: [WorkspaceDisplay(identifier: "MAIN", number: 1), WorkspaceDisplay(identifier: "SIDE", number: 2)])
+        state.store.assign(10, to: 1)
+        state.store.assign(12, to: 3)
+        state.store.keptFrames[12] = CGRect(x: 600, y: 50, width: 400, height: 300)
+        state.windows = [WorkspaceWindow(id: 10, app: "Notes", title: "Window 10", frame: CGRect(x: 100, y: 100, width: 400, height: 300)),
+                         WorkspaceWindow(id: 12, app: "Notes", title: "Window 12", frame: CGRect(x: 600, y: 50, width: 400, height: 300))]
+        let memory = WorkspaceMemory(file: nil)
+        memory.rememberNow(state)
+        make(memory: memory)
+
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertEqual(host.frame(of: 10)?.minX, -399, "window 10 is parked: its workspace is not shown")
+        XCTAssertEqual(host.frame(of: 12), CGRect(x: 600, y: 50, width: 400, height: 300), "window 12 is back")
+    }
+}
+
+@MainActor
+final class VirtualSpacesBackendTests: XCTestCase {
+    /// One display with one desktop and two windows of one app
+    private final class Source: WindowServerSource {
+        let windows: [[String: Any]] = [10, 11].map { id in
+            [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: 100, kCGWindowOwnerName as String: "App",
+             kCGWindowLayer as String: 0, kCGWindowIsOnscreen as String: true, kCGWindowAlpha as String: 1.0,
+             kCGWindowBounds as String: ["X": 0, "Y": 0, "Width": 300, "Height": 200]]
+        }
+        func displaySpaces() -> [[String: Any]]? {
+            [["Display Identifier": "MAIN", "Current Space": ["ManagedSpaceID": 1, "id64": 1, "type": 0],
+              "Spaces": [["ManagedSpaceID": 1, "id64": 1, "type": 0]]]]
+        }
+        func currentSpace(ofDisplay identifier: String) -> Int? { 1 }
+        func focusedDisplayIdentifier() -> String? { "MAIN" }
+        func spaceIDs(forWindows ids: [Int]) -> [Int: [Int]] { Dictionary(uniqueKeysWithValues: ids.map { ($0, [1]) }) }
+        func allWindowInfos() -> [[String: Any]] { windows }
+        func onScreenWindowInfos() -> [[String: Any]] { windows }
+        func frontmostPid() -> Int? { 100 }
+        func isRegularApplication(pid: Int) -> Bool { true }
+    }
+
+    func testTheBackendListsWorkspacesWithTheirWindows() async throws {
+        let manager = NativeManager(api: .system, source: Source(), spaceMode: .virtual,
+                                    workspaceMemory: WorkspaceMemory(file: nil), displayEdges: edges)
+        try XCTSkipIf(manager.capabilities[.spaceListing]?.isAvailable != true, "space listing unavailable")
+        let snapshot = try await manager.querySnapshot()
+        XCTAssertEqual(snapshot.spaces.map(\.id), [WorkspaceStore.spaceID(of: 1)])
+        XCTAssertEqual(snapshot.spaces.first?.stableID, "workspace:1")
+        XCTAssertEqual(Set(snapshot.windows.map(\.id)), [10, 11])
+        XCTAssertTrue(snapshot.windows.allSatisfy { $0.space == WorkspaceStore.spaceID(of: 1) })
+        XCTAssertEqual(manager.capabilities[.windowMove]?.code, .spacesVirtual)
+        XCTAssertEqual(manager.windowPropertyStatuses[.onAllSpaces]?.code, .allSpacesVirtual)
+    }
+
+    private func granted() -> PermissionMonitor {
+        PermissionMonitor(system: PermissionMonitor.System(
+            isAccessibilityGranted: { true }, isScreenRecordingGranted: { false }, probeAccessibility: { .working },
+            promptForAccessibility: {}, promptForScreenRecording: {}, resetAccessibilityEntry: { true }))
+    }
+
+    func testNativeSpacesPutBackWhatWorkspacesLeftParked() async throws {
+        // The last session had workspaces and ended with window 10 parked; now the Mission Control spaces are in use
+        var state = WorkspaceState()
+        state.store.create(on: "MAIN")
+        state.store.create(on: "MAIN")
+        state.store.assign(10, to: 2)
+        state.store.keptFrames[10] = CGRect(x: 40, y: 60, width: 300, height: 200)
+        state.windows = [WorkspaceWindow(id: 10, app: "App", title: "", frame: CGRect(x: 40, y: 60, width: 300, height: 200))]
+        let memory = WorkspaceMemory(file: nil)
+        memory.rememberNow(state)
+        let desk = Desk()
+        desk.set(10, CGRect(x: 999, y: 768, width: 300, height: 200))
+        let manager = NativeManager(api: .system, source: desk, permissions: granted(),
+                                    frameControl: { id, _ in DeskControl(id: id, desk: desk) }, workspaceMemory: memory)
+        try XCTSkipIf(manager.capabilities[.spaceListing]?.isAvailable != true, "space listing unavailable")
+
+        _ = try await manager.querySnapshot()
+        for _ in 0..<100 where desk.frame(10)?.minX == 999 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(desk.frame(10), CGRect(x: 40, y: 60, width: 300, height: 200))
+        XCTAssertTrue(memory.state.store.keptFrames.isEmpty)
+        XCTAssertEqual(memory.state.store.workspace(ofWindow: 10), 2, "the workspaces stay for the next session with them")
+    }
+
+    /// The backend with workspaces on the desk's one display, which has no neighbour
+    private func workspaces(on desk: Desk) throws -> NativeManager {
+        let manager = NativeManager(api: .system, source: desk, permissions: granted(),
+                                    frameControl: { id, _ in DeskControl(id: id, desk: desk) }, spaceMode: .virtual,
+                                    workspaceMemory: WorkspaceMemory(file: nil),
+                                    displayEdges: { _ in DisplayEdges(screen: mainScreen, neighbours: []) })
+        try XCTSkipIf(manager.capabilities[.spaceListing]?.isAvailable != true, "space listing unavailable")
+        return manager
+    }
+
+    func testARuleSendsANewWindowToAWorkspace() async throws {
+        let desk = Desk()
+        let manager = try workspaces(on: desk)
+        _ = try await manager.createSpace(onDisplay: 1)
+        let store = SpaceStore(manager: manager, windowExists: { _ in true })
+        await store.refresh()
+        let engine = RuleEngine(manager: manager, store: store, bundleID: { _ in nil })
+        var rule = WindowRule(line: 1)
+        rule.app = "App"
+        rule.space = .index(2)
+        engine.setRules([rule])
+        engine.appliesAtLaunch = false
+        await engine.handle(store.snapshot)   // the windows there before
+        desk.set(12, CGRect(x: 100, y: 300, width: 300, height: 200))
+        manager.snapshotChanged()   // the window server's event for the new window
+        await store.refresh(force: true)
+        await engine.handle(store.snapshot)
+        XCTAssertEqual(desk.frame(12), CGRect(x: 999, y: 768, width: 300, height: 200), "parked with workspace 2")
+        XCTAssertEqual(desk.frame(10), CGRect(x: 0, y: 0, width: 300, height: 200), "the windows there before stay")
+    }
+
+    func testTheCommandLanguageCreatesSwitchesMovesAndRemovesWorkspaces() async throws {
+        let desk = Desk()
+        let manager = try workspaces(on: desk)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = ConfigStore(directory: directory)
+        config.reload()
+        let store = SpaceStore(manager: manager, windowExists: { _ in true })
+        await store.refresh()
+        let executor = CommandExecutor(manager: manager, store: store, config: config)
+        let window10 = CGRect(x: 0, y: 0, width: 300, height: 200)
+        let window11 = CGRect(x: 400, y: 0, width: 300, height: 200)
+
+        try await executor.perform(CommandParser.parse("space --create"))
+        XCTAssertEqual(store.snapshot.spaces.map(\.id), [1, 2].map(WorkspaceStore.spaceID(of:)))
+
+        try await executor.perform(CommandParser.parse("window --space 2 --id 10"))
+        XCTAssertEqual(desk.frame(10), CGRect(x: 999, y: 768, width: 300, height: 200), "parked at the lower right")
+        XCTAssertEqual(store.snapshot.windows.first { $0.id == 10 }?.state, .otherSpace)
+
+        try await executor.perform(CommandParser.parse("space --focus 2"))
+        XCTAssertEqual(desk.frame(10), window10)
+        XCTAssertEqual(desk.frame(11)?.minX, 999)
+        XCTAssertEqual(store.snapshot.spaces.filter(\.isVisible).map(\.id), [WorkspaceStore.spaceID(of: 2)])
+
+        try await executor.perform(CommandParser.parse("space --destroy 2"))
+        XCTAssertEqual(desk.frame(11), window11, "the workspace before it is shown with its windows")
+        XCTAssertEqual(desk.frame(10), window10, "the removed workspace's windows joined it")
+        XCTAssertEqual(store.snapshot.spaces.map(\.id), [WorkspaceStore.spaceID(of: 1)])
+    }
+}
+
+/// One display with one desktop; window frames change when the frame controls set them, as on screen
+private final class Desk: WindowServerSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var frames: [Int: CGRect] = [10: CGRect(x: 0, y: 0, width: 300, height: 200),
+                                         11: CGRect(x: 400, y: 0, width: 300, height: 200)]
+
+    func frame(_ id: Int) -> CGRect? { lock.withLock { frames[id] } }
+    func set(_ id: Int, _ frame: CGRect) { lock.withLock { frames[id] = frame } }
+
+    func displaySpaces() -> [[String: Any]]? {
+        [["Display Identifier": "MAIN", "Current Space": ["ManagedSpaceID": 1, "id64": 1, "type": 0],
+          "Spaces": [["ManagedSpaceID": 1, "id64": 1, "type": 0]]]]
+    }
+    func currentSpace(ofDisplay identifier: String) -> Int? { 1 }
+    func focusedDisplayIdentifier() -> String? { "MAIN" }
+    func spaceIDs(forWindows ids: [Int]) -> [Int: [Int]] { Dictionary(uniqueKeysWithValues: ids.map { ($0, [1]) }) }
+    func allWindowInfos() -> [[String: Any]] {
+        lock.withLock { frames }.sorted { $0.key < $1.key }.map { id, frame in
+            [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: 100, kCGWindowOwnerName as String: "App",
+             kCGWindowLayer as String: 0, kCGWindowIsOnscreen as String: true, kCGWindowAlpha as String: 1.0,
+             kCGWindowBounds as String: ["X": frame.minX, "Y": frame.minY, "Width": frame.width, "Height": frame.height]]
+        }
+    }
+    func onScreenWindowInfos() -> [[String: Any]] { allWindowInfos() }
+    func frontmostPid() -> Int? { 100 }
+    func isRegularApplication(pid: Int) -> Bool { true }
+}
+
+private final class DeskControl: WindowFrameControl, @unchecked Sendable {
+    let attributes = WindowAttributes(role: "AXWindow", subrole: "AXStandardWindow", isMinimized: false, isFullScreen: false)
+    let id: Int
+    let desk: Desk
+    init(id: Int, desk: Desk) {
+        self.id = id
+        self.desk = desk
+    }
+    func currentFrame() -> CGRect? { desk.frame(id) }
+    func setSize(_ size: CGSize) { desk.frame(id).map { desk.set(id, CGRect(origin: $0.origin, size: size)) } }
+    func setPosition(_ position: CGPoint) { desk.frame(id).map { desk.set(id, CGRect(origin: position, size: $0.size)) } }
+    func suppressAnimations() -> (() -> Void)? { nil }
+}
