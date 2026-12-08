@@ -34,6 +34,19 @@ final class DropZoneTests: XCTestCase {
         XCTAssertEqual(DropZone.side(.south).explanation(targetApp: "Safari"), "Insert below Safari")
     }
 
+    /// "Insert right of Calendar" in a narrow area broke "Calendar" in the middle of the word
+    @MainActor
+    func testAWordWiderThanTheAreaGetsASmallerSizeInsteadOfBeingBroken() {
+        let font = { (size: CGFloat) in NSFont.systemFont(ofSize: size, weight: .semibold) }
+        XCTAssertEqual(DropPreviewAreaView.textSize(for: "Safari moves", width: 400), DropPreviewAreaView.largestTextSize)
+        let size = DropPreviewAreaView.textSize(for: "Insert right of Calendar", width: 80)
+        XCTAssertLessThan(size, DropPreviewAreaView.largestTextSize)
+        XCTAssertLessThanOrEqual("Calendar".size(withAttributes: [.font: font(size)]).width + 6, 80,
+                                 "the longest word fits, with the text field's padding")
+        XCTAssertEqual(DropPreviewAreaView.textSize(for: "Calendar", width: 5), DropPreviewAreaView.smallestTextSize,
+                       "never smaller than readable")
+    }
+
     func testThePreviewIsTheHalfOrTheWholeTarget() {
         XCTAssertEqual(DropZone.swap.previewFrame(of: target), target)
         XCTAssertEqual(DropZone.side(.west).previewFrame(of: target), CGRect(x: 100, y: 100, width: 200, height: 200))

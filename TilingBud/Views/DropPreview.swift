@@ -178,13 +178,37 @@ final class DropPreviewWindow: NSWindow, DropPreviewOverlay {
 }
 
 /// One marked area with its text in the middle. The text sits on a dark label of its own: on the translucent area it
-/// was hard to read over window content.
+/// was hard to read over window content. In a narrow area the text wraps between words, in a smaller size where a word
+/// is wider than the area, instead of being cut off ("Safari gets narr…").
 final class DropPreviewAreaView: NSView {
-    private let label = NSTextField(labelWithString: "")
+    private let label = NSTextField(wrappingLabelWithString: "")
+    /// The label's padding inside the badge and the badge's distance to the area's edges
+    private static let padding: CGFloat = 20, margin: CGFloat = 12
+    static let largestTextSize: CGFloat = 24, smallestTextSize: CGFloat = 12
+    /// The points a wrapping text field keeps free beside its text (its line fragment padding on either side, with room
+    /// for rounding): a word with less room left breaks
+    private static let textInset: CGFloat = 6
 
     var text: String {
         get { label.stringValue }
-        set { if label.stringValue != newValue { label.stringValue = newValue } }
+        set {
+            guard label.stringValue != newValue else { return }
+            label.stringValue = newValue
+            needsLayout = true
+        }
+    }
+
+    /// The largest text size, down to `smallestTextSize`, at which every word of `text` fits into `width` with
+    /// `textInset`
+    static func textSize(for text: String, width: CGFloat) -> CGFloat {
+        var size = largestTextSize
+        while size > smallestTextSize {
+            let font = NSFont.systemFont(ofSize: size, weight: .semibold)
+            let widest = text.split(separator: " ").map { String($0).size(withAttributes: [.font: font]).width }.max() ?? 0
+            if widest + textInset <= width { break }
+            size -= 1
+        }
+        return size
     }
 
     init() {
@@ -199,22 +223,31 @@ final class DropPreviewAreaView: NSView {
         badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.8).cgColor
         badge.layer?.cornerRadius = 10
         badge.translatesAutoresizingMaskIntoConstraints = false
-        label.font = .systemFont(ofSize: 24, weight: .semibold)
+        label.font = .systemFont(ofSize: Self.largestTextSize, weight: .semibold)
         label.textColor = .white
         label.alignment = .center
-        label.lineBreakMode = .byTruncatingTail
+        label.lineBreakMode = .byWordWrapping
         label.translatesAutoresizingMaskIntoConstraints = false
         badge.addSubview(label)
         addSubview(badge)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: badge.leadingAnchor, constant: 20),
-            label.trailingAnchor.constraint(equalTo: badge.trailingAnchor, constant: -20),
+            label.leadingAnchor.constraint(equalTo: badge.leadingAnchor, constant: Self.padding),
+            label.trailingAnchor.constraint(equalTo: badge.trailingAnchor, constant: -Self.padding),
             label.topAnchor.constraint(equalTo: badge.topAnchor, constant: 12),
             label.bottomAnchor.constraint(equalTo: badge.bottomAnchor, constant: -12),
             badge.centerXAnchor.constraint(equalTo: centerXAnchor),
             badge.centerYAnchor.constraint(equalTo: centerYAnchor),
-            badge.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24)
+            badge.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -2 * Self.margin)
         ])
+    }
+
+    /// A wrapping label needs the width to wrap at before it can say its height
+    override func layout() {
+        let width = max(0, bounds.width - 2 * (Self.margin + Self.padding))
+        if label.preferredMaxLayoutWidth != width { label.preferredMaxLayoutWidth = width }
+        let size = Self.textSize(for: label.stringValue, width: width)
+        if label.font?.pointSize != size { label.font = .systemFont(ofSize: size, weight: .semibold) }
+        super.layout()
     }
 
     required init?(coder: NSCoder) { nil }
