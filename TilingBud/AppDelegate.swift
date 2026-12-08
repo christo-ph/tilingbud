@@ -361,7 +361,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         layout.dockEdge = { [weak rules] window, attributes in
             rules?.outcome(for: window, attributes: attributes).dock
         }
-        layout.frontmostApp = { NSWorkspace.shared.frontmostApplication.map { Int($0.processIdentifier) } }
+        layout.frontmostApp = { SystemWindowServer.frontmostPid() }
         layout.isOnScreen = SystemWindowServer.isOnScreen
         layout.refusesAccessibility = { [weak native] pid in await native?.refusesAccessibility(pid: pid) ?? false }
         layout.controlLimitedToSomeApps = { PermissionMonitor.shared.accessibilityScope == .some }

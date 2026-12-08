@@ -157,7 +157,20 @@ nonisolated struct SystemWindowServer: WindowServerSource {
     }
 
     func frontmostPid() -> Int? {
-        NSWorkspace.shared.frontmostApplication.map { Int($0.processIdentifier) }
+        Self.frontmostPid()
+    }
+
+    /// The front app's process. Launch Services can lack the pid of an app another process started (an app started by
+    /// its own launcher is frontmost with pid -1, 27.3, 2026-12-08), which left no window focused. Its pid is then the
+    /// owner's of its frontmost window on screen
+    // macos-behavior: frontmost-app-without-pid
+    nonisolated static func frontmostPid() -> Int? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        if app.processIdentifier > 0 { return Int(app.processIdentifier) }
+        let infos = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        return infos.first {
+            ($0[kCGWindowLayer as String] as? Int) == 0 && ($0[kCGWindowOwnerName as String] as? String) == app.localizedName
+        }?[kCGWindowOwnerPID as String] as? Int
     }
 
     func isRegularApplication(pid: Int) -> Bool {
