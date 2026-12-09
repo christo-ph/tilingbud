@@ -11,12 +11,20 @@
 import AppKit
 
 /// What the overlay shows: the areas releasing changes (window server coordinates), each with what happens to it. A
-/// drop or a docked window marks the one area the window gets; a move within the space marks the windows that change
-/// size.
+/// drop fills the area the window gets and outlines what it goes beside (a swap only outlines the target); a docked
+/// window marks the one area it gets; a move within the space marks the windows that change size.
 nonisolated struct DropPreview: Equatable {
     struct Area: Equatable {
+        enum Style: Equatable {
+            /// Filled in the accent color: where the window lands, or a window that changes
+            case filled
+            /// Only the border: what the window goes beside, or the window it swaps with
+            case outline
+        }
+
         let frame: CGRect
         let text: String
+        var style: Style = .filled
     }
 
     var areas: [Area]
@@ -172,6 +180,7 @@ final class DropPreviewWindow: NSWindow, DropPreviewOverlay {
             view.frame = CGRect(x: area.frame.minX - union.minX, y: union.maxY - area.frame.maxY,
                                 width: area.frame.width, height: area.frame.height)
             view.text = area.text
+            view.style = area.style
         }
         if !isVisible { orderFrontRegardless() }
     }
@@ -179,9 +188,21 @@ final class DropPreviewWindow: NSWindow, DropPreviewOverlay {
 
 /// One marked area with its text in the middle. The text sits on a dark label of its own: on the translucent area it
 /// was hard to read over window content. In a narrow area the text wraps between words, in a smaller size where a word
-/// is wider than the area, instead of being cut off ("Safari gets narr…").
+/// is wider than the area, instead of being cut off ("Safari gets narr…"). An outlined area without text has no label.
 final class DropPreviewAreaView: NSView {
     private let label = NSTextField(wrappingLabelWithString: "")
+    private let badge = NSView()
+
+    var style: DropPreview.Area.Style = .filled {
+        didSet {
+            guard style != oldValue else { return }
+            layer?.backgroundColor = Self.fill(for: style)
+        }
+    }
+
+    private static func fill(for style: DropPreview.Area.Style) -> CGColor {
+        style == .filled ? NSColor.controlAccentColor.withAlphaComponent(0.25).cgColor : NSColor.clear.cgColor
+    }
     /// The label's padding inside the badge and the badge's distance to the area's edges
     private static let padding: CGFloat = 20, margin: CGFloat = 12
     static let largestTextSize: CGFloat = 24, smallestTextSize: CGFloat = 12
@@ -194,6 +215,7 @@ final class DropPreviewAreaView: NSView {
         set {
             guard label.stringValue != newValue else { return }
             label.stringValue = newValue
+            badge.isHidden = newValue.isEmpty
             needsLayout = true
         }
     }
@@ -214,11 +236,11 @@ final class DropPreviewAreaView: NSView {
     init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.25).cgColor
+        layer?.backgroundColor = Self.fill(for: style)
         layer?.borderColor = NSColor.controlAccentColor.cgColor
         layer?.borderWidth = 3
         layer?.cornerRadius = 12
-        let badge = NSView()
+        badge.isHidden = true
         badge.wantsLayer = true
         badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.8).cgColor
         badge.layer?.cornerRadius = 10

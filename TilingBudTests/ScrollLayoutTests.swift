@@ -390,13 +390,16 @@ final class ScrollLayoutManagerTests: XCTestCase {
     func testAWindowDroppedOnAnotherSwapsWithItOrJoinsItsColumn() async {
         let manager = makeManager()
         await run(manager, [window(1, x: 0, focus: true), window(2, x: 400)])
-        XCTAssertEqual(manager.dropTarget(of: 1, at: CGPoint(x: 900, y: 300))?.zone, .swap)
-        XCTAssertNil(manager.dropTarget(of: 1, at: CGPoint(x: 610, y: 300)), "left of its right neighbour: where it is already")
-        XCTAssertEqual(manager.dropPreview(of: 1, at: CGPoint(x: 900, y: 590))?.areas.first?.text, "Insert below App")
+        let dragged = placer.frames[1]!
+        XCTAssertEqual(manager.dropTarget(of: 1, frame: dragged.centered(at: CGPoint(x: 900, y: 300)))?.zone, .swap)
+        XCTAssertNil(manager.dropTarget(of: 1, frame: dragged.centered(at: CGPoint(x: 610, y: 300))),
+                     "left of its right neighbour: where it is already")
+        let below = dragged.centered(at: CGPoint(x: 900, y: 590))
+        XCTAssertEqual(manager.dropPreview(of: 1, at: CGPoint(x: 900, y: 300), frame: below)?.areas.first?.text, "Insert below App")
 
         var frames = placer.frames
-        frames[1]?.origin.x += 500
-        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: CGPoint(x: 900, y: 590), pressed: 1)
+        frames[1] = below
+        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: CGPoint(x: 900, y: 300), pressed: 1)
         await manager.waitUntilIdle()
         XCTAssertEqual(placer.frames[2], CGRect(x: 0, y: 0, width: 600, height: 300), "window 2 stays on top in its column")
         XCTAssertEqual(placer.frames[1], CGRect(x: 0, y: 300, width: 600, height: 300))

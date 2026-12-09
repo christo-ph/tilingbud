@@ -1369,21 +1369,37 @@ final class LayoutManager: ObservableObject {
     /// Frames placed last per window of a space, which the windows are expected to have
     func expectedFrames(ofSpace spaceID: Int) -> [Int: CGRect] { layouts[spaceID]?.expected ?? [:] }
 
-    /// Where a window dragged to `point` would go: the managed window of its space under the point and the zone of it.
-    /// `main` exchanges places for every zone; `stacked` and floating windows have no drop target. A side
-    /// that would put the window where it already is (below the window it is below) is no target: the drag is then a
-    /// move within the space.
-    func dropTarget(of windowID: Int, at point: CGPoint) -> (target: Int, zone: DropZone)? {
-        guard let (_, layout) = try? managedLayout(of: windowID), [.bsp, .main, .scroll].contains(layout.mode),
-              let (target, frame) = layout.expected.first(where: { $0.key != windowID && layout.windowIDs.contains($0.key) && $0.value.contains(point) }),
-              let zone = DropZone.zone(at: point, in: frame) else { return nil }
+    /// Where a window dragged to `dragged` (its frame now) would go: the managed window of its space under the window's
+    /// middle (`DropZone.anchor`) and the zone of it. In `bsp` the edge strip of the target, or of the window's own place,
+    /// puts it beside everything that has that place at that edge. `main` exchanges places for every zone; `stacked` and
+    /// floating windows have no drop target. A drop that would put the window where it already is (below the window it is
+    /// below) is no target: the drag is then a move within the space.
+    func dropTarget(of windowID: Int, frame dragged: CGRect) -> (target: Int, zone: DropZone)? {
+        guard let (_, layout) = try? managedLayout(of: windowID), [.bsp, .main, .scroll].contains(layout.mode) else { return nil }
+        let anchor = DropZone.anchor(of: dragged, in: layout.settings.outerGap.inset(layout.area))
+        let places = layout.expected.filter { layout.windowIDs.contains($0.key) }
+        guard let (target, frame) = places.first(where: { $0.key != windowID && $0.value.contains(anchor) }) else {
+            // Over its own place: a move within the space, unless the window is pushed into the place's edge strip
+            guard layout.mode == .bsp, let own = places[windowID], let side = DropZone.edgeStrip(at: anchor, in: own) else { return nil }
+            let group = layout.tree.outermostGroup(of: windowID, toward: side).subtracting([windowID])
+            guard let first = layout.tree.windowIDs.first(where: group.contains),
+                  layout.tree.warpChanges(windowID, beside: group, side: side) else { return nil }
+            return (first, .beside(side, windows: group))
+        }
+        guard let zone = DropZone.zone(at: anchor, in: frame) else { return nil }
         switch (layout.mode, zone) {
         case (.main, _): return (target, .swap)
         case (.scroll, .side):
             var dropped = layout.row
             dropped.drop(windowID, onto: target, zone: zone)
             return dropped.columns == layout.row.columns ? nil : (target, zone)
-        case (.bsp, .side(let side)) where !layout.tree.warpChanges(windowID, onto: target, side: side, in: layout.area): return nil
+        case (.bsp, .side(let side)):
+            let group = DropZone.edgeStrip(at: anchor, in: frame) == side
+                ? layout.tree.outermostGroup(of: target, toward: side).subtracting([windowID]) : [target]
+            if group.count > 1 {
+                return layout.tree.warpChanges(windowID, beside: group, side: side) ? (target, .beside(side, windows: group)) : nil
+            }
+            return layout.tree.warpChanges(windowID, onto: target, side: side, in: layout.area) ? (target, zone) : nil
         default: return (target, zone)
         }
     }
@@ -1411,8 +1427,9 @@ final class LayoutManager: ObservableObject {
         return (near.filter { $0.value.contains(point) } + near.filter { !$0.value.contains(point) }).map(\.key)
     }
 
-    /// What releasing a window dragged to `point` changes, for the preview: the area it gets (a drop, a docked window)
-    /// or the windows that make room (a move within the space); nil where releasing puts it back
+    /// What releasing a window dragged to `point`, with its frame now `current`, changes, for the preview: the area it gets
+    /// and what it goes beside (a drop), the area it docks in, or the windows that make room (a move within the space);
+    /// nil where releasing puts it back
     func dropPreview(of windowID: Int, at point: CGPoint, frame current: CGRect? = nil) -> DropPreview? {
         let apps = Dictionary((latest?.windows ?? []).map { ($0.id, $0.app) }, uniquingKeysWith: { first, _ in first })
         if let place = dockedPlaces[windowID], let current {
@@ -1429,30 +1446,29 @@ final class LayoutManager: ObservableObject {
             return Self.dockPreview(of: current, edge: place.edge, in: targetArea, outerGap: outerGap,
                                     otherDisplay: otherDisplay || undocked.contains(windowID))
         }
-        if let (target, zone) = dropTarget(of: windowID, at: point) {
-            guard let frame = expectedFrames(ofSpace: layouts.first { $0.value.windowIDs.contains(windowID) }?.key ?? -1)[target]
-            else { return nil }
-            let app = latest?.windows.first { $0.id == target }?.app ?? String(localized: "Window \(target)")
-            let text = zone.explanation(targetApp: app)
-            guard let (_, layout) = try? managedLayout(of: windowID) else {
-                return DropPreview(areas: [DropPreview.Area(frame: zone.previewFrame(of: frame), text: text)])
-            }
+        if let current, let (target, zone) = dropTarget(of: windowID, frame: current),
+           let (_, layout) = try? managedLayout(of: windowID), let frame = layout.expected[target] {
             var dropped = layout
             Self.drop(windowID, onto: target, zone: zone, in: &dropped)
             guard Self.dropFits(in: dropped) else {
                 let dragged = apps[windowID] ?? String(localized: "Window \(windowID)")
                 return DropPreview(area: frame, text: String(localized: "\(dragged) does not fit here"))
             }
+            let app = apps[target] ?? String(localized: "Window \(target)")
+            let text = zone.explanation(targetApp: app, windowCount: layout.windowIDs.count - 1)
+            // Where the drop puts the windows: the place the window leaves changes the target's frame too
             let after = Self.frames(of: dropped)
-            // The window's area and every other window the drop moves or resizes, all where the drop puts them: the
-            // place the window leaves changes the target's frame too
-            let own = DropPreview.Area(frame: after[windowID] ?? zone.previewFrame(of: frame), text: text)
-            var others = DropPreview.changes(from: Self.frames(of: layout), to: after, moved: windowID, apps: apps)?.areas ?? []
-            // `main` exchanges places in its order, not in its tree: the target takes the dragged window's place
-            if zone == .swap, !others.contains(where: { $0.text.hasPrefix(app) }), let place = layout.expected[windowID] {
-                others.append(DropPreview.Area(frame: place, text: String(localized: "\(app) moves")))
+            guard let own = after[windowID] else { return nil }
+            // A swap: only the outline of the place the window takes (`main` exchanges places in its order, not in its tree)
+            if zone == .swap {
+                return DropPreview(areas: [DropPreview.Area(frame: layout.mode == .main ? frame : own, text: text, style: .outline)])
             }
-            return DropPreview(areas: [own] + others)
+            // Two areas whatever the number of windows: where the window lands, and what it goes beside
+            let beside: Set<Int>
+            if case .beside(_, let windows) = zone { beside = windows } else { beside = [target] }
+            let outline = beside.compactMap { after[$0] }.reduce(nil) { (union: CGRect?, frame) in union?.union(frame) ?? frame }
+            return DropPreview(areas: [DropPreview.Area(frame: own, text: text)]
+                               + (outline.map { [DropPreview.Area(frame: $0, text: "", style: .outline)] } ?? []))
         }
         guard let current, let (_, layout) = try? managedLayout(of: windowID),
               let shifted = Self.shifted(windowID, to: current, pointer: point, in: layout) else { return nil }
@@ -1582,7 +1598,7 @@ final class LayoutManager: ObservableObject {
                 if resized, layout.mode != .stacked, let (edge, delta) = Self.draggedEdge(from: expected, to: actual) {
                     let followed = Self.resize(id, edge: edge, by: delta, in: &updated)
                     Self.logger.info("space \(spaceID, privacy: .public): window \(id, privacy: .public) resized at its \(edge.rawValue, privacy: .public) edge by \(Int(delta), privacy: .public) points, \(followed ? "kept" : "nothing follows it", privacy: .public)")
-                } else if !resized, let pointer, let (target, zone) = dropTarget(of: id, at: pointer) {
+                } else if !resized, pointer != nil, let (target, zone) = dropTarget(of: id, frame: actual) {
                     var dropped = updated
                     Self.drop(id, onto: target, zone: zone, in: &dropped)
                     if Self.dropFits(in: dropped) {
@@ -1619,7 +1635,8 @@ final class LayoutManager: ObservableObject {
                                   minimums: dropped.minimums).overflow.isEmpty
     }
 
-    /// Inserts a dropped window by its zone: exchange with the target, or split the target on that side (`bsp`)
+    /// Inserts a dropped window by its zone: exchange with the target, split the target on that side, or go beside a group
+    /// (`bsp`)
     private static func drop(_ windowID: Int, onto target: Int, zone: DropZone, in layout: inout SpaceLayout) {
         let known = layout.minimums[windowID] ?? .zero
         layout.minimums[windowID] = CGSize(width: max(known.width, smallestDroppedWindow.width),
@@ -1628,6 +1645,9 @@ final class LayoutManager: ObservableObject {
         case (.bsp, .side(let side)):
             layout.tree.warp(windowID, onto: target, side: side, in: layout.area)
             // A window moved to another split changes the arrangement as a window leaving and joining does
+            if layout.settings.autoBalance { layout.tree.balance() }
+        case (.bsp, .beside(let side, let windows)):
+            layout.tree.warp(windowID, beside: windows, side: side)
             if layout.settings.autoBalance { layout.tree.balance() }
         case (.bsp, .swap):
             layout.tree.swap(windowID, target)

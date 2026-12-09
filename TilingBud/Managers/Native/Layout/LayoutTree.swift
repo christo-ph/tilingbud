@@ -329,6 +329,44 @@ nonisolated struct LayoutTree: Equatable {
         insert(windowID, near: target, side: side, in: area)
     }
 
+    /// The windows of the largest part of the arrangement that has `windowID` at its edge on `side`: the window and every
+    /// split above it that has it on that side (its row, its column, or all windows)
+    func outermostGroup(of windowID: Int, toward side: LayoutDirection) -> Set<Int> {
+        guard let root, var path = root.path(to: windowID) else { return [] }
+        // A split along the other axis has all its children at that edge; one along the side's axis only the child on that side
+        while let last = path.last, case .split(let axis, _, _, _)? = root.node(at: Array(path.dropLast())),
+              axis != side.axis || (last == 1) == side.towardsSecond {
+            path.removeLast()
+        }
+        return Set(root.node(at: path)?.windowIDs ?? [windowID])
+    }
+
+    /// Takes a window out of its place and puts it on `side` of the part of the arrangement that holds exactly `group`,
+    /// over that part's whole height or width. The part keeps its arrangement; the window gets the share balancing gives
+    /// it, one column (or row) against the part's.
+    mutating func warp(_ windowID: Int, beside group: Set<Int>, side: LayoutDirection) {
+        guard contains(windowID), !group.contains(windowID), !group.isEmpty else { return }
+        var moved = self
+        moved.remove(windowID)
+        guard let root = moved.root, let replaced = root.replacingNode(withLeaves: group, by: { part in
+            let share = 1 / Double(1 + part.count(along: side.axis))
+            return side.towardsSecond
+                ? .split(axis: side.axis, ratio: Self.clamp(1 - share), first: part, second: .window(windowID))
+                : .split(axis: side.axis, ratio: Self.clamp(share), first: .window(windowID), second: part)
+        }) else { return }
+        moved.insertionOrder.append(windowID)
+        moved.root = replaced
+        self = moved
+    }
+
+    /// Whether putting the window beside the group changes the arrangement
+    func warpChanges(_ windowID: Int, beside group: Set<Int>, side: LayoutDirection) -> Bool {
+        var warped = self
+        warped.warp(windowID, beside: group, side: side)
+        guard let root, let moved = warped.root else { return true }
+        return !moved.hasSameArrangement(as: root)
+    }
+
     /// Rotates the arrangement clockwise by 90, 180 or 270 degrees; other angles change nothing.
     mutating func rotate(degrees: Int) {
         root = root?.rotated(degrees: degrees)

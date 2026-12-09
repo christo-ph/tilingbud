@@ -16,8 +16,8 @@ final class DropZoneTests: XCTestCase {
 
     func testTheMiddleExchangesPlaces() {
         XCTAssertEqual(DropZone.zone(at: CGPoint(x: 300, y: 200), in: target), .swap)
-        XCTAssertEqual(DropZone.zone(at: CGPoint(x: 261, y: 181), in: target), .swap, "just inside the middle")
-        XCTAssertEqual(DropZone.zone(at: CGPoint(x: 300, y: 225), in: target), .side(.south), "a bit below the middle is the lower half already")
+        XCTAssertEqual(DropZone.zone(at: CGPoint(x: 221, y: 161), in: target), .swap, "just inside the middle")
+        XCTAssertEqual(DropZone.zone(at: CGPoint(x: 300, y: 245), in: target), .side(.south), "a bit below the middle is the lower part already")
     }
 
     func testTheTrianglesSplitTheTargetOnTheirSide() {
@@ -29,9 +29,33 @@ final class DropZoneTests: XCTestCase {
         XCTAssertNil(DropZone.zone(at: CGPoint(x: 50, y: 50), in: target))
     }
 
+    func testTheAnchorIsTheDraggedWindowsMiddleKeptInsideTheArea() {
+        let area = CGRect(x: 0, y: 25, width: 1000, height: 600)
+        XCTAssertEqual(DropZone.anchor(of: CGRect(x: 100, y: 100, width: 400, height: 200), in: area), CGPoint(x: 300, y: 200))
+        XCTAssertEqual(DropZone.anchor(of: CGRect(x: -600, y: 100, width: 400, height: 200), in: area), CGPoint(x: 0, y: 200),
+                       "pushed over the left edge: it points at the edge")
+        XCTAssertEqual(DropZone.anchor(of: CGRect(x: 100, y: 500, width: 400, height: 600), in: area), CGPoint(x: 300, y: 624))
+    }
+
+    func testTheEdgeStripIsAShareOfTheTargetAndAtMost150Points() {
+        // 400 × 200: 60 points along the left and right edges, 30 along the top and bottom
+        XCTAssertEqual(DropZone.edgeStrip(at: CGPoint(x: 130, y: 200), in: target), .west)
+        XCTAssertNil(DropZone.edgeStrip(at: CGPoint(x: 170, y: 200), in: target), "on the left side, outside the strip")
+        XCTAssertEqual(DropZone.edgeStrip(at: CGPoint(x: 300, y: 290), in: target), .south)
+        XCTAssertNil(DropZone.edgeStrip(at: CGPoint(x: 300, y: 200), in: target), "the middle")
+        XCTAssertNil(DropZone.edgeStrip(at: CGPoint(x: 50, y: 50), in: target), "outside")
+        let wide = CGRect(x: 0, y: 0, width: 2000, height: 600)
+        XCTAssertEqual(DropZone.edgeStrip(at: CGPoint(x: 140, y: 300), in: wide), .west)
+        XCTAssertNil(DropZone.edgeStrip(at: CGPoint(x: 160, y: 300), in: wide), "never wider than 150 points")
+    }
+
     func testTheExplanationSaysWhatHappens() {
-        XCTAssertEqual(DropZone.swap.explanation(targetApp: "Safari"), "Swap with Safari")
-        XCTAssertEqual(DropZone.side(.south).explanation(targetApp: "Safari"), "Insert below Safari")
+        XCTAssertEqual(DropZone.swap.explanation(targetApp: "Safari", windowCount: 3), "Swap with Safari")
+        XCTAssertEqual(DropZone.side(.south).explanation(targetApp: "Safari", windowCount: 3), "Insert below Safari")
+        XCTAssertEqual(DropZone.beside(.west, windows: [1, 2, 3]).explanation(targetApp: "Safari", windowCount: 3),
+                       "Insert left of all windows")
+        XCTAssertEqual(DropZone.beside(.south, windows: [1, 2]).explanation(targetApp: "Safari", windowCount: 3),
+                       "Insert below these 2 windows")
     }
 
     /// "Insert right of Calendar" in a narrow area broke "Calendar" in the middle of the word
@@ -45,12 +69,6 @@ final class DropZoneTests: XCTestCase {
                                  "the longest word fits, with the text field's padding")
         XCTAssertEqual(DropPreviewAreaView.textSize(for: "Calendar", width: 5), DropPreviewAreaView.smallestTextSize,
                        "never smaller than readable")
-    }
-
-    func testThePreviewIsTheHalfOrTheWholeTarget() {
-        XCTAssertEqual(DropZone.swap.previewFrame(of: target), target)
-        XCTAssertEqual(DropZone.side(.west).previewFrame(of: target), CGRect(x: 100, y: 100, width: 200, height: 200))
-        XCTAssertEqual(DropZone.side(.south).previewFrame(of: target), CGRect(x: 100, y: 200, width: 400, height: 100))
     }
 }
 
@@ -99,8 +117,8 @@ final class DropPreviewControllerTests: XCTestCase {
         controller.mouseDown(at: CGPoint(x: 250, y: 10))    // the title bar of 1
         controller.mouseDragged(to: CGPoint(x: 260, y: 10))
         XCTAssertEqual(overlay.shown.last ?? nil, nil, "not moved yet: no preview")
-        frames[1]?.origin = CGPoint(x: 600, y: 300)
-        controller.mouseDragged(to: CGPoint(x: 990, y: 300))
+        frames[1] = frames[1]?.centered(at: CGPoint(x: 950, y: 300))
+        controller.mouseDragged(to: CGPoint(x: 950, y: 10))
         XCTAssertEqual(overlay.shown.last ?? nil, CGRect(x: 500, y: 0, width: 500, height: 600),
                        "where 1 goes: 2 takes the place 1 leaves, 1 the right half")
         XCTAssertEqual(overlay.texts.last, "Insert right of App")
@@ -135,5 +153,12 @@ final class DropPreviewTests: XCTestCase {
                                         DropPreview.Area(frame: after[4]!, text: "Notes gets taller")],
                        "in reading order, without the moved window and the unchanged one")
         XCTAssertNil(DropPreview.changes(from: before, to: before, moved: 2, apps: [:]), "nothing changes: nothing to show")
+    }
+}
+
+extension CGRect {
+    /// The frame moved so that its middle is at `point`: a dragged window whose middle, the anchor of a drop, is there
+    func centered(at point: CGPoint) -> CGRect {
+        CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height)
     }
 }

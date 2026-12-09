@@ -159,6 +159,51 @@ final class LayoutTreeTests: XCTestCase {
         XCTAssertEqual(tree, warped)
     }
 
+    /// Three rows: 1 | 2 on top, 3 | 4 in the middle, 5 at the bottom
+    private let rows = LayoutTree(root: .split(axis: .vertical, ratio: 1.0 / 3, first: .split(axis: .horizontal, ratio: 0.5, first: .window(1), second: .window(2)),
+                                               second: .split(axis: .vertical, ratio: 0.5, first: .split(axis: .horizontal, ratio: 0.5, first: .window(3), second: .window(4)),
+                                                              second: .window(5))))
+
+    func testTheOutermostGroupClimbsWhileTheWindowStaysAtThatEdge() {
+        XCTAssertEqual(rows.outermostGroup(of: 1, toward: .west), [1, 2, 3, 4, 5], "the left edge of every row")
+        XCTAssertEqual(rows.outermostGroup(of: 2, toward: .west), [2], "2 has 1 on its left")
+        XCTAssertEqual(rows.outermostGroup(of: 3, toward: .south), [3, 4], "the middle row")
+        XCTAssertEqual(rows.outermostGroup(of: 5, toward: .south), [1, 2, 3, 4, 5], "the bottom edge of the area")
+        XCTAssertEqual(rows.outermostGroup(of: 2, toward: .north), [1, 2, 3, 4, 5], "the top edge of the area")
+        XCTAssertEqual(rows.outermostGroup(of: 9, toward: .west), [], "not in the tree")
+    }
+
+    func testAWindowBesideAGroupGetsItsWholeHeightAndTheBalancedShare() {
+        var tree = rows
+        tree.warp(1, beside: [2, 3, 4, 5], side: .west)
+        let placed = frames(tree)
+        XCTAssertEqual(placed[1]?.origin, CGPoint(x: 0, y: 25))
+        XCTAssertEqual(placed[1]?.height, 600, "the whole height")
+        XCTAssertEqual(placed[1]?.width ?? 0, 1000.0 / 3, accuracy: 1, "one column against the two of the rows")
+        XCTAssertEqual(placed[2]?.minX ?? 0, 1000.0 / 3, accuracy: 1, "2 has the top row to itself")
+        XCTAssertEqual(placed[3]?.maxY, placed[4]?.maxY, "the middle row keeps its arrangement")
+        XCTAssertTrue(tree.contains(1))
+    }
+
+    func testAWindowBelowARowGetsItsWholeWidth() {
+        var tree = rows
+        tree.warp(2, beside: [3, 4], side: .south)
+        let placed = frames(tree)
+        XCTAssertEqual(placed[2]?.width, 1000)
+        XCTAssertEqual(placed[2]?.minY, placed[3]?.maxY, "right below the middle row")
+        XCTAssertEqual(placed[1]?.width, 1000, "1 has the top row to itself")
+    }
+
+    func testAWindowWhereItAlreadyIsOrBesideAnUnknownGroupChangesNothing() {
+        XCTAssertFalse(rows.warpChanges(5, beside: [3, 4], side: .south), "5 is below the middle row already")
+        XCTAssertTrue(rows.warpChanges(1, beside: [2, 3, 4, 5], side: .west))
+        var tree = rows
+        tree.warp(1, beside: [2, 3], side: .west)
+        XCTAssertEqual(tree, rows, "no part holds exactly 2 and 3")
+        tree.warp(1, beside: [1, 2], side: .west)
+        XCTAssertEqual(tree, rows, "a group with the window itself")
+    }
+
     func testRotateBy90StacksWithTheFormerLeftOnTop() {
         var tree = tree([1, 2])
         tree.rotate(degrees: 90)
