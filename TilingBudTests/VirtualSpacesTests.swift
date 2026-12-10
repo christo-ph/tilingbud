@@ -420,8 +420,10 @@ final class VirtualSpacesTests: XCTestCase {
                                    displayIdentifier: "MAIN", displayLocalIndex: nil),
                        desktop(5, display: 2, identifier: "SIDE", shown: true)]
         host.windows[0] = window(10, space: 9)
-        XCTAssertEqual(host.read().windows.map(\.id), [12, 11], "window 12 stays in its workspace behind the full-screen space")
+        XCTAssertEqual(host.read().windows.map(\.id), [12, 11, 10], "window 12 stays in its workspace behind the full-screen space")
         XCTAssertEqual(host.presented.windows.first?.space, first)
+        XCTAssertEqual(host.presentedWindow(10)?.space, first, "the full-screen window is listed in its workspace")
+        XCTAssertEqual(host.presentedWindow(10)?.state, .otherSpace, "as not shown there, so the layout leaves it alone")
         XCTAssertEqual(host.presented.listed.map(\.space.id), [first, side], "the workspaces stay")
         XCTAssertEqual(spaces.unusedDesktops, ["MAIN": 1], "a full-screen space covers the used desktop, it does not free it")
 

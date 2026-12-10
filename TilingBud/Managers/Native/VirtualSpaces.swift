@@ -219,12 +219,19 @@ final class VirtualSpaces: SpaceProvider {
         self.listed = store.spaces(on: displays).map {
             ListedSpace(space: $0, displayIdentifier: $0.displayIdentifier ?? "", displayLocalIndex: $0.displayPosition)
         }
-        let presented = own.compactMap { window -> Window? in
+        let desktopWindows = own.compactMap { window -> Window? in
             let workspace = window.isSticky ? shownDesktops[window.space].flatMap { store.shown[$0] } : store.workspace(ofWindow: window.id)
             guard let workspace else { return nil }
             let moved = window.withSpace(WorkspaceStore.spaceID(of: workspace))
             return store.isShown(workspace, among: displays) || window.state != .shown ? moved : moved.withState(.otherSpace)
         }
+        // A window in native full screen is on a Mission Control space of its own: it stays listed in its workspace, as
+        // not shown there, so the menu bar and commands reach it and the layout leaves it alone
+        let fullScreenSpaces = Set(listed.filter { $0.displayLocalIndex == nil }.map(\.space.id))
+        let inFullScreen = windows.filter { fullScreenSpaces.contains($0.space) && !$0.isSticky }.compactMap { window in
+            store.workspace(ofWindow: window.id).map { window.withSpace(WorkspaceStore.spaceID(of: $0)).withState(.otherSpace) }
+        }
+        let presented = desktopWindows + inFullScreen
         remember()
         // Read listings come often, so what they ask for runs after the listing, one change at a time
         if missionControlIsOpen {
