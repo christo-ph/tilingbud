@@ -153,6 +153,7 @@ live *names: live-tests
         "DIVIDER|LiveDividerDragTests|DIVIDER=1|Activity Monitor,Activity Monitor|divider_live"
         "SPACE_EDIT|LiveSpaceEditTests/testLiveCreateAndDestroyASpace|SPACE_EDIT=1||space_edit_live"
         "VIRTUAL|LiveVirtualSpacesTests|VIRTUAL=1|Activity Monitor,Font Book|virtual_live"
+        "VIRTUAL_WAKE|LiveVirtualSpacesTests/testLiveWorkspacesStayWhenTheMonitorWakes|VIRTUAL_WAKE=1|Activity Monitor|virtual_wake_live"
         "SPACE_TO_DISPLAY|LiveSpaceEditTests/testLiveMoveASpaceToTheOtherDisplayDirectly|SPACE_TO_DISPLAY=1||space_to_display_live"
         "MC|LiveMissionControlProbe/testDumpMissionControlTree,LiveMissionControlProbe/testListActionsOfMissionControlButtons|MC=1||mc_tree mc_actions"
         "OVERLAY|LiveOverlayOrderProbe|OVERLAY=1|Activity Monitor,Font Book|overlay_order"
