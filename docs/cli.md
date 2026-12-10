@@ -47,6 +47,9 @@ A space that is already shown on another display gets the focus there.
 
 ### Spaces
 
+With `spaces = "virtual"` these commands act on TilingBud's workspaces: creating, removing and moving a space changes a
+workspace, never a Mission Control space, and switching is instant.
+
 ```sh
 tilingbud space --focus 3                  # show space 3
 tilingbud space --focus next               # the space to the right; also prev
