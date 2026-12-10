@@ -2367,10 +2367,10 @@ final class LayoutMouseTests: XCTestCase {
     func testAWindowDroppedOntoTheSideOfAnotherIsInsertedThere() async {
         let (manager, placer) = await arranged()
         let target = placer.frames[2]!
-        // Window 1 is dragged over the lower part of window 2 and released there
+        // Window 1 is dragged with its middle over the lower part of window 2 and released there
         var frames = placer.frames
-        frames[1]?.origin = CGPoint(x: target.midX - 100, y: target.maxY - 150)
-        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: CGPoint(x: target.midX, y: target.maxY - 20))
+        frames[1] = frames[1]?.centered(at: CGPoint(x: target.midX, y: target.maxY - 100))
+        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: CGPoint(x: target.midX, y: target.minY + 10))
         await manager.waitUntilIdle()
         // The column 1 left is gone, so 2 has the whole width; 1 is below it
         XCTAssertEqual(placer.frames[2], CGRect(x: area.minX, y: area.minY, width: area.width, height: area.height / 2))
@@ -2383,7 +2383,7 @@ final class LayoutMouseTests: XCTestCase {
         // Three columns; 1 is dropped onto the lower half of 3: two columns remain, 3 and 1 share the right one
         let third = placer.frames[3]!
         var frames = placer.frames
-        frames[1]?.origin = CGPoint(x: third.midX, y: third.maxY - 100)
+        frames[1] = frames[1]?.centered(at: CGPoint(x: third.midX, y: third.maxY - 100))
         manager.mouseReleased(currentFrame: { frames[$0] }, pointer: CGPoint(x: third.midX, y: third.maxY - 10))
         await manager.waitUntilIdle()
         XCTAssertEqual(placer.frames[2]?.width ?? 0, area.width / 2, accuracy: 1, "two equal columns again")
@@ -2391,12 +2391,13 @@ final class LayoutMouseTests: XCTestCase {
         XCTAssertEqual(placer.frames[1]?.height ?? 0, area.height / 2, accuracy: 1)
     }
 
-    func testAWindowDroppedOntoTheMiddleOfAnotherExchangesPlaces() async {
+    func testAWindowDroppedWithItsMiddleOverTheMiddleOfAnotherExchangesPlacesWhereverThePointerIs() async {
         let (manager, placer) = await arranged()
         let first = placer.frames[1]!, second = placer.frames[2]!
         var frames = placer.frames
-        frames[1]?.origin = CGPoint(x: second.midX - 50, y: second.midY - 50)
-        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: CGPoint(x: second.midX, y: second.midY))
+        frames[1] = frames[1]?.centered(at: CGPoint(x: second.midX, y: second.midY))
+        // Grabbed at its title bar: the pointer is over the upper edge of 2, the window covers 2
+        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: CGPoint(x: second.midX, y: second.minY + 10))
         await manager.waitUntilIdle()
         XCTAssertEqual(placer.frames[1], second)
         XCTAssertEqual(placer.frames[2], first)
@@ -2405,9 +2406,10 @@ final class LayoutMouseTests: XCTestCase {
     func testAResizeIsNoDropAndAPreviewNeedsATarget() async {
         let (manager, placer) = await arranged()
         let second = placer.frames[2]!
-        XCTAssertEqual(manager.dropPreview(of: 1, at: CGPoint(x: second.maxX - 10, y: second.midY))?.areas.first?.frame,
+        let right = placer.frames[1]!.centered(at: CGPoint(x: second.maxX - 100, y: second.midY))
+        XCTAssertEqual(manager.dropPreview(of: 1, at: CGPoint(x: second.maxX - 100, y: second.minY + 10), frame: right)?.areas.first?.frame,
                        second, "where 1 goes: 2 takes the place 1 leaves, 1 the right half")
-        XCTAssertNil(manager.dropPreview(of: 1, at: CGPoint(x: 10, y: second.midY)), "over itself: back to its place")
+        XCTAssertNil(manager.dropPreview(of: 1, at: CGPoint(x: 10, y: second.midY), frame: placer.frames[1]), "over itself: back to its place")
         XCTAssertEqual(manager.managedWindow(at: CGPoint(x: second.midX, y: second.midY)), 2)
 
         // Dragging the right edge of 1 into 2 resizes, even with the pointer over 2
@@ -2440,25 +2442,87 @@ final class LayoutMouseTests: XCTestCase {
                        "the preview marks the windows that make room, each with what happens to it")
     }
 
-    /// Chrome dragged below iTerm marked the lower half of iTerm's place, while iTerm
-    /// was marked wider, over the column Chrome leaves
-    func testTheDropPreviewMarksWhereTheWindowGoesAndEveryWindowWhereItWillBe() async {
+    /// Chrome dragged below iTerm marked the lower half of iTerm's place, while iTerm was marked wider, over the column
+    /// Chrome leaves; with many windows an area for every window that changed was unreadable
+    func testTheDropPreviewFillsWhereTheWindowGoesAndOutlinesWhatItGoesBeside() async {
         let (manager, placer) = await arranged(windows: [window(1, x: 0, app: "Safari"), window(2, x: 800, app: "iTerm"),
                                                          window(3, x: 1600, focus: true, app: "Chrome")],
                                                in: CGRect(x: 0, y: 25, width: 2400, height: 600))
         let target = placer.frames[2]!
         var frames = placer.frames
-        let pointer = CGPoint(x: target.midX, y: target.maxY - 20)
-        frames[3]?.origin = CGPoint(x: pointer.x - 50, y: pointer.y - 50)
+        frames[3] = frames[3]?.centered(at: CGPoint(x: target.midX, y: target.maxY - 100))
+        let pointer = CGPoint(x: target.midX, y: frames[3]!.minY + 10)
         let preview = manager.dropPreview(of: 3, at: pointer, frame: frames[3])
         manager.mouseReleased(currentFrame: { frames[$0] }, pointer: pointer, pressed: 3)
         await manager.waitUntilIdle()
 
-        let areas = preview?.areas ?? []
-        XCTAssertEqual(areas.first?.frame, placer.frames[3], "the dragged window's area is where it goes")
-        for area in areas.dropFirst() {
-            XCTAssertTrue(placer.frames.values.contains(area.frame), "\(area.text) is marked where it will be")
-        }
+        XCTAssertEqual(preview?.areas, [DropPreview.Area(frame: placer.frames[3]!, text: "Insert below iTerm"),
+                                        DropPreview.Area(frame: placer.frames[2]!, text: "", style: .outline)],
+                       "the dragged window's area where it goes, and iTerm outlined where it will be; Safari is not marked")
+    }
+
+    func testASwapOutlinesOnlyThePlaceTheWindowTakes() async {
+        let (manager, placer) = await arranged(windows: [window(1, x: 0, app: "Safari"), window(2, x: 800, app: "iTerm"),
+                                                         window(3, x: 1600, focus: true, app: "Chrome")],
+                                               in: CGRect(x: 0, y: 25, width: 2400, height: 600))
+        let target = placer.frames[1]!
+        let dragged = placer.frames[3]!.centered(at: CGPoint(x: target.midX, y: target.midY))
+        XCTAssertEqual(manager.dropPreview(of: 3, at: CGPoint(x: target.midX, y: dragged.minY + 10), frame: dragged)?.areas,
+                       [DropPreview.Area(frame: target, text: "Swap with Safari", style: .outline)])
+    }
+
+    /// Two rows of two windows on a tall area, with the windows by row from the top left
+    private func twoRows() async -> (LayoutManager, FakePlacer, rows: [[Int]]) {
+        let (manager, placer) = await arranged(windows: [window(1, x: 0, focus: true), window(2, x: 100), window(3, x: 200),
+                                                         window(4, x: 300)],
+                                               in: CGRect(x: 0, y: 25, width: 1000, height: 1600))
+        let rows = Dictionary(grouping: placer.frames.keys) { placer.frames[$0]!.minY }
+            .sorted { $0.key < $1.key }
+            .map { $0.value.sorted { placer.frames[$0]!.minX < placer.frames[$1]!.minX } }
+        return (manager, placer, rows)
+    }
+
+    /// Three rows, and the window at the top left wanted on the left over the whole height: every drop only split the
+    /// window under the pointer
+    func testTheWindowAtTheTopLeftPushedOverTheLeftEdgeGoesLeftOfAllRows() async {
+        let (manager, placer, rows) = await twoRows()
+        XCTAssertEqual(rows.map(\.count), [2, 2], "two rows of two")
+        let pushed = rows[0][0]
+        var frames = placer.frames
+        // About halfway over the left edge of the area
+        frames[pushed] = frames[pushed]?.centered(at: CGPoint(x: -20, y: frames[pushed]!.midY))
+        let pointer = CGPoint(x: 10, y: frames[pushed]!.minY + 10)
+        XCTAssertEqual(manager.dropPreview(of: pushed, at: pointer, frame: frames[pushed])?.areas.first?.text,
+                       "Insert left of all windows")
+        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: pointer, pressed: pushed)
+        await manager.waitUntilIdle()
+
+        let column = placer.frames[pushed]!
+        XCTAssertEqual(column.minX, 0)
+        XCTAssertEqual(column.minY, 25)
+        XCTAssertEqual(column.height, 1600, "the whole height")
+        XCTAssertEqual(column.width, 1000 / 3, accuracy: 1, "one column against the two of the rows")
+        let others = rows.flatMap { $0 }.filter { $0 != pushed }
+        XCTAssertTrue(others.allSatisfy { placer.frames[$0]!.minX >= column.maxX - 1 }, "the rows are right of it")
+        XCTAssertEqual(placer.frames[rows[1][0]]?.minY, placer.frames[rows[1][1]]?.minY, "the lower row keeps its two windows side by side")
+    }
+
+    func testAWindowInTheLowerStripOfAWindowGoesBelowItsWholeRow() async {
+        let (manager, placer, rows) = await twoRows()
+        let dragged = rows[1][0], target = placer.frames[rows[0][1]]!
+        var frames = placer.frames
+        frames[dragged] = frames[dragged]?.centered(at: CGPoint(x: target.midX, y: target.maxY - 20))
+        let pointer = CGPoint(x: target.midX, y: frames[dragged]!.minY + 10)
+        XCTAssertEqual(manager.dropPreview(of: dragged, at: pointer, frame: frames[dragged])?.areas.map(\.text),
+                       ["Insert below these 2 windows", ""], "the area it gets and the outline of the row")
+        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: pointer, pressed: dragged)
+        await manager.waitUntilIdle()
+
+        let row = placer.frames[dragged]!
+        XCTAssertEqual(row.minX, 0)
+        XCTAssertEqual(row.width, 1000, "the whole width of the upper row")
+        XCTAssertEqual(row.minY, placer.frames[rows[0][0]]!.maxY, accuracy: 1, "right below the upper row")
+        XCTAssertEqual(placer.frames[rows[0][0]]?.minY, placer.frames[rows[0][1]]?.minY, "the upper row keeps its two windows")
     }
 
     /// Calendar dragged next to Safari: the preview marked the places without the windows' minimum sizes, so its
@@ -2469,9 +2533,9 @@ final class LayoutMouseTests: XCTestCase {
                                                minimumWidths: [3: 1000], in: CGRect(x: 0, y: 25, width: 2400, height: 600))
         XCTAssertEqual(placer.frames[3]?.width, 1000, "Mail is no narrower than it can be")
         for (pointer, zone) in [(CGPoint(x: placer.frames[3]!.midX, y: placer.frames[3]!.midY), "swap"),
-                                (CGPoint(x: placer.frames[2]!.minX + 20, y: placer.frames[2]!.midY), "insert")] {
+                                (CGPoint(x: placer.frames[2]!.minX + 150, y: placer.frames[2]!.midY), "insert")] {
             var frames = placer.frames
-            frames[1]?.origin = CGPoint(x: pointer.x - 50, y: pointer.y - 50)
+            frames[1] = frames[1]?.centered(at: pointer)
             let areas = manager.dropPreview(of: 1, at: pointer, frame: frames[1])?.areas ?? []
             XCTAssertFalse(areas.isEmpty, zone)
             for (index, area) in areas.enumerated() {
@@ -2484,7 +2548,7 @@ final class LayoutMouseTests: XCTestCase {
         let target = placer.frames[3]!
         var frames = placer.frames
         let pointer = CGPoint(x: target.midX, y: target.midY)
-        frames[1]?.origin = CGPoint(x: pointer.x - 50, y: pointer.y - 50)
+        frames[1] = frames[1]?.centered(at: pointer)
         let preview = manager.dropPreview(of: 1, at: pointer, frame: frames[1])
         manager.mouseReleased(currentFrame: { frames[$0] }, pointer: pointer, pressed: 1)
         await manager.waitUntilIdle()
@@ -2505,7 +2569,7 @@ final class LayoutMouseTests: XCTestCase {
         let target = before[3]!
         var frames = before
         let pointer = CGPoint(x: target.minX + 20, y: target.midY)
-        frames[1]?.origin = CGPoint(x: pointer.x - 50, y: pointer.y - 50)
+        frames[1] = frames[1]?.centered(at: pointer)
         manager.mouseReleased(currentFrame: { frames[$0] }, pointer: pointer, pressed: 1)
         await manager.waitUntilIdle()
         XCTAssertEqual(placer.frames, before, "back to its place, nothing floats")
@@ -2521,8 +2585,11 @@ final class LayoutMouseTests: XCTestCase {
         let (manager, placer) = await arranged(windows: [window(1, x: 0), window(2, x: 500, focus: true), window(3, x: 600)])
         let upper = placer.frames[1]!, lower = placer.frames[2]!
         XCTAssertEqual(upper.maxY, lower.minY, "1 above 2")
-        XCTAssertNil(manager.dropTarget(of: 2, at: CGPoint(x: upper.midX, y: upper.maxY - 10)), "below 1 is where 2 is already")
-        XCTAssertNotNil(manager.dropTarget(of: 2, at: CGPoint(x: upper.midX, y: upper.minY + 10)), "above 1 is a place")
+        let dragged = placer.frames[2]!
+        XCTAssertNil(manager.dropTarget(of: 2, frame: dragged.centered(at: CGPoint(x: upper.midX, y: upper.maxY - 10))),
+                     "below 1 is where 2 is already")
+        XCTAssertEqual(manager.dropTarget(of: 2, frame: dragged.centered(at: CGPoint(x: upper.midX, y: upper.minY + 60)))?.zone,
+                       .side(.north), "above 1 is a place")
     }
 
     func testAWindowMovedTowardsTheBorderShrinksAwayFromItsNeighbor() async {

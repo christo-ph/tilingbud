@@ -5292,6 +5292,26 @@
         }
       }
     },
+    "Insert above all windows" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über allen Fenstern einfügen"
+          }
+        }
+      }
+    },
+    "Insert above these %lld windows" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über diesen %lld Fenstern einfügen"
+          }
+        }
+      }
+    },
     "Insert below %@" : {
       "localizations" : {
         "de" : {
@@ -5302,12 +5322,52 @@
         }
       }
     },
+    "Insert below all windows" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unter allen Fenstern einfügen"
+          }
+        }
+      }
+    },
+    "Insert below these %lld windows" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unter diesen %lld Fenstern einfügen"
+          }
+        }
+      }
+    },
     "Insert left of %@" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Links neben %@ einfügen"
+          }
+        }
+      }
+    },
+    "Insert left of all windows" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Links neben allen Fenstern einfügen"
+          }
+        }
+      }
+    },
+    "Insert left of these %lld windows" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Links neben diesen %lld Fenstern einfügen"
           }
         }
       }
@@ -5368,6 +5428,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rechts neben %@ einfügen"
+          }
+        }
+      }
+    },
+    "Insert right of all windows" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechts neben allen Fenstern einfügen"
+          }
+        }
+      }
+    },
+    "Insert right of these %lld windows" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechts neben diesen %lld Fenstern einfügen"
           }
         }
       }

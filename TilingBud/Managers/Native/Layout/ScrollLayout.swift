@@ -118,9 +118,10 @@ nonisolated struct ScrollLayout: Equatable {
             columns[to].windows[j] = id
             return
         }
+        guard case .side(let side) = zone else { return }
         let width = columns[from].width
         remove(id)
-        guard case .side(let side) = zone, let to = column(of: target), let row = columns[to].windows.firstIndex(of: target) else { return }
+        guard let to = column(of: target), let row = columns[to].windows.firstIndex(of: target) else { return }
         switch side {
         case .west: columns.insert(Column(windows: [id], width: width), at: to)
         case .east: columns.insert(Column(windows: [id], width: width), at: to + 1)
