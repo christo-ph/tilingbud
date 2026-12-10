@@ -226,7 +226,7 @@ struct SettingsIcon: View {
 enum SettingsAnchor: String, CaseIterable {
     case startup, status, updates
     case menuBar, appearance, icons, spaceLabels, windowTitle, menuBarDisplay
-    case spaces
+    case spaceMode, spaces
     case gaps, splitOptions, mainOptions, stackedOptions, scrollOptions, floatToggle, notArranged, movingByHand, dockedZone, layoutDefaults
     case controlBar, controlBarAppearance, controlBarSections, controlBarLabel, controlBarActions
     case borders, focus, unpluggedDisplay
@@ -240,7 +240,7 @@ enum SettingsAnchor: String, CaseIterable {
         case .menuBar, .appearance, .icons, .spaceLabels, .windowTitle, .menuBarDisplay: return .menuBar
         case .controlBar, .controlBarAppearance, .controlBarSections, .controlBarLabel, .controlBarActions: return .controlBar
         case .borders: return .borders
-        case .spaces, .focus, .unpluggedDisplay: return .spaces
+        case .spaceMode, .spaces, .focus, .unpluggedDisplay: return .spaces
         case .layoutDefaults, .splitOptions, .mainOptions, .stackedOptions, .scrollOptions, .gaps, .dockedZone, .floatToggle, .notArranged, .movingByHand:
             return .layout
         case .rules: return .apps
@@ -264,6 +264,7 @@ enum SettingsAnchor: String, CaseIterable {
         .spaceLabels: ["menu_bar.label"],
         .windowTitle: ["menu_bar.show_window_title", "menu_bar.title_width"],
         .menuBarDisplay: ["menu_bar.displays", "menu_bar.auto_shrink", "menu_bar.hover_panel_width", "menu_bar.left_margin", "menu_bar.right_margin"],
+        .spaceMode: ["spaces"],
         .spaces: ["space.name", "space.icon", "space.layout", "space.display", "space.layout_preset"],
         .layoutDefaults: ["tiling.layout", "tiling.layout_cycle", "tiling.ratio_steps"],
         .floatToggle: ["tiling.float_position", "tiling.tile_position"],

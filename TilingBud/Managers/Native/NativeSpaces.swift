@@ -791,6 +791,11 @@ final class NativeSpaces: SpaceProvider {
 
     // MARK: - Quitting
 
+    /// Every Mission Control desktop is a space
+    let unusedDesktops: [String: Int] = [:]
+    /// macOS keeps the windows on their spaces itself
+    var missionControlIsOpen = false
+
     /// Mission Control keeps every window on screen on its space
     let hasParkedWindows = false
     func putWindowsBack() async {}

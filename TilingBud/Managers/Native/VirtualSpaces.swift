@@ -67,6 +67,17 @@ final class VirtualSpaces: SpaceProvider {
     private var displays: [WorkspaceDisplay] = []
     /// The workspaces of the last listing
     private var listed: [ListedSpace] = []
+    /// Mission Control is open: windows are neither parked nor put back meanwhile, as removing a desktop there moves its
+    /// windows onto another one; once it closes, the frames are matched
+    var missionControlIsOpen = false {
+        didSet {
+            guard oldValue, !missionControlIsOpen else { return }
+            host?.snapshotChanged()
+            Task { _ = await host?.currentSnapshot() }
+        }
+    }
+    /// Per display, the Mission Control desktops it does not show: workspaces live on the shown one only
+    private(set) var unusedDesktops: [String: Int] = [:]
     /// The windows of the last listing that belong to workspaces, as the window server reports them
     private var windows: [Window] = []
     /// When each window was last placed, so a listing read meanwhile does not count it as moved by its app
@@ -81,6 +92,19 @@ final class VirtualSpaces: SpaceProvider {
     private var pendingChanges = 0
     /// A listing asked for once a focus on a window parked just now can no longer be TilingBud's
     private var focusRecheck: Task<Void, Never>?
+    /// The window that had the focus when a switch parked it. It keeps the focus while the workspace shown has no window
+    /// and no desktop to take it, which is no focus from outside; a focus that moved on and comes back is one.
+    private var focusLeftBehind: Int?
+    /// Identities lent to desktops that stand in for the first space of a display that went away, by the desktop's own
+    private var lentIdentities: [String: String] = [:]
+    /// The window that had the focus at the last listing, to tell an app that hands the focus on from a window that
+    /// closed
+    private var lastFocus: (id: Int, pid: Int)?
+    /// The app TilingBud gave the focus last, and when: an app activated that way may put one of its own windows in
+    /// front (Finder its last window when its desktop is focused), which is no focus from outside
+    private var ownFocus: (pid: Int, at: ContinuousClock.Instant)?
+    /// How long an app TilingBud focused may still move the focus to one of its windows
+    static let ownFocusEcho: Duration = .milliseconds(1500)
 
     /// How often a parked window is parked again before it is taken into the shown workspace
     static let reparkLimit = 3
@@ -128,12 +152,32 @@ final class VirtualSpaces: SpaceProvider {
         let shownDesktops = Dictionary(listed.filter { $0.space.isVisible && $0.displayLocalIndex != nil }
             .map { ($0.space.id, $0.displayIdentifier) }, uniquingKeysWith: { first, _ in first })
         let own = windows.filter { shownDesktops[$0.space] != nil }
+        // Workspaces use one desktop per display, also while a full-screen space covers it
+        unusedDesktops = Dictionary(grouping: listed.filter { $0.displayLocalIndex != nil }, by: \.displayIdentifier)
+            .mapValues { $0.count - 1 }.filter { $0.value > 0 }
         if !restoredFromMemory {
             restoredFromMemory = true
             store = memory.state.restored(for: own.map(Self.remembered))
         }
+        store.takeOver(displays.map { display in
+            let desktops = listed.filter { $0.displayIdentifier == display.identifier && $0.displayLocalIndex != nil }
+                .sorted { ($0.displayLocalIndex ?? 0) < ($1.displayLocalIndex ?? 0) }
+            let identity = { (desktop: ListedSpace) in desktop.space.stableID.map { self.lentIdentities[$0] ?? $0 } }
+            return (display: display.identifier, identities: desktops.compactMap(identity),
+                    shown: desktops.first(where: \.space.isVisible).flatMap(identity))
+        })
+        store.adopt(lentIdentities)
         store.settle(displays: displays)
         store.keepOnly(windows: Set(windows.map(\.id)))
+        // A window on another desktop belongs to the workspace that took that desktop over: when the user removes that
+        // desktop in Mission Control and macOS moves the window onto the one shown, it is in that workspace
+        let identities = Dictionary(listed.compactMap { entry in entry.space.stableID.map { (entry.space.id, $0) } },
+                                    uniquingKeysWith: { first, _ in first })
+        for window in windows where shownDesktops[window.space] == nil && !window.isSticky && store.workspace(ofWindow: window.id) == nil {
+            if let identity = identities[window.space], let workspace = store.workspace(withIdentity: identity) {
+                store.assign(window.id, to: workspace)
+            }
+        }
         // A new window joins the workspace shown on its display
         for window in own where !window.isSticky && store.workspace(ofWindow: window.id) == nil {
             if let display = shownDesktops[window.space], let shown = store.shown[display] { store.assign(window.id, to: shown) }
@@ -150,7 +194,9 @@ final class VirtualSpaces: SpaceProvider {
         }
         remember()
         // Read listings come often, so what they ask for runs after the listing, one change at a time
-        if let focused = focusedFromOutside() {
+        if missionControlIsOpen {
+            return (self.listed, presented)
+        } else if let focused = focusedFromOutside() {
             // ⌘Tab, a Dock click, a notification or another app gave a parked window the focus: its workspace comes
             enqueue { await self.show(focused.workspace, focusing: focused.window) }
         } else if !placements(checkingReparks: true).isEmpty {
@@ -176,7 +222,24 @@ final class VirtualSpaces: SpaceProvider {
     /// A parked window that has the focus while no change of TilingBud's runs, and that TilingBud did not park just now
     /// (it keeps the focus until the workspace shown in its place focuses one of its own)
     private func focusedFromOutside() -> (window: Window, workspace: Int)? {
-        guard pendingChanges == 0, let focused = windows.first(where: \.hasFocus), !focused.isSticky,
+        let previous = lastFocus
+        lastFocus = windows.first(where: \.hasFocus).map { (id: $0.id, pid: $0.pid) }
+        if windows.first(where: \.hasFocus)?.id != focusLeftBehind { focusLeftBehind = nil }
+        if let previous, let focused = windows.first(where: \.hasFocus), focused.id != previous.id, focused.pid == previous.pid,
+           !windows.contains(where: { $0.id == previous.id }), let workspace = store.workspace(ofWindow: focused.id),
+           !store.isShown(workspace, among: displays), let display = store.display(of: workspace, among: displays) {
+            // The focused window closed and its app focused its next window, which waits in another workspace: no
+            // focus from outside (macOS decides this itself with Mission Control spaces); the shown workspace keeps it
+            focusLeftBehind = focused.id
+            enqueue { await self.focusShownWorkspace(on: display) }
+            return nil
+        }
+        if let ownFocus, ContinuousClock.now - ownFocus.at < Self.ownFocusEcho, let focused = windows.first(where: \.hasFocus),
+           focused.pid == ownFocus.pid, let workspace = store.workspace(ofWindow: focused.id), !store.isShown(workspace, among: displays) {
+            focusLeftBehind = focused.id
+            return nil
+        }
+        guard pendingChanges == 0, let focused = windows.first(where: \.hasFocus), !focused.isSticky, focused.id != focusLeftBehind,
               let workspace = store.workspace(ofWindow: focused.id), !store.isShown(workspace, among: displays) else { return nil }
         if let placed = placedAt[focused.id], ContinuousClock.now - placed <= placementEcho {
             // Read again when it can no longer be the focus the window had before TilingBud parked it: a Command-Tab
@@ -372,7 +435,9 @@ final class VirtualSpaces: SpaceProvider {
         let focusTarget = window.map { (id: $0.id, pid: $0.pid) }
             ?? lastWindow(onSpace: spaceID).map { (id: $0.windowID, pid: $0.pid) }
             ?? windows.first { store.workspace(ofWindow: $0.id) == workspace && $0.state == .shown }.map { (id: $0.id, pid: $0.pid) }
+        let focusedBefore = windows.first(where: \.hasFocus)?.id
         if store.show(workspace, among: displays) != nil {
+            focusLeftBehind = focusedBefore
             onSpaceSwitchStarting?(spaceID, focusTarget?.id)
             defer { onSpaceSwitchEnded?() }
             await matchFrames(checkingReparks: false)
@@ -380,8 +445,23 @@ final class VirtualSpaces: SpaceProvider {
             return   // shown already where the focus is
         }
         guard let target = focusTarget ?? desktopWindow(display) else { return }
+        focus(target)
+    }
+
+    private func focus(_ target: (id: Int, pid: Int)) {
+        ownFocus = (target.pid, ContinuousClock.now)
         try? focuser.focus(FocusRequest(windowID: target.id, pid: target.pid, onOtherSpace: false,
                                         originSpaceID: nil, originFrontPid: nil))
+    }
+
+    /// Gives the focus to the window last active in the workspace a display shows, or to the display's desktop
+    private func focusShownWorkspace(on display: String) async {
+        guard let shown = store.shown[display] else { return }
+        let spaceID = WorkspaceStore.spaceID(of: shown)
+        guard let target = lastWindow(onSpace: spaceID).map({ (id: $0.windowID, pid: $0.pid) })
+                ?? windows.first(where: { store.workspace(ofWindow: $0.id) == shown && $0.state == .shown }).map({ (id: $0.id, pid: $0.pid) })
+                ?? desktopWindow(display) else { return }
+        focus(target)
     }
 
     // MARK: - Quitting
@@ -494,7 +574,12 @@ final class VirtualSpaces: SpaceProvider {
     func retrySpaceEditing() {}
 
     /// A workspace whose display is away is listed on the main display by itself; no space stands in for it
-    func lendIdentity(_ stableID: String?, toSpace ownStableID: String) {}
+    /// A desktop standing in for the first space of a display that went away has that space's identity, also as a
+    /// workspace
+    func lendIdentity(_ stableID: String?, toSpace ownStableID: String) {
+        lentIdentities[ownStableID] = stableID
+        store.adopt(lentIdentities)
+    }
 
     func setApplicationOnAllSpaces(pid: Int, enabled: Bool, restoreSpaceID: Int?) async throws {
         throw TilingManagerError.unsupported

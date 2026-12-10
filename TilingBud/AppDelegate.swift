@@ -317,6 +317,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let missionControl = MissionControlMonitor { [weak self, weak borders] isOpen in
             borders?.isSuspended = isOpen
             self?.layoutManager?.isPaused = isOpen || self?.activityGate.isAway == true
+            self?.tilingManager?.missionControlIsOpen = isOpen
             self?.signals.report(SignalOccurrence(event: isOpen ? .missionControlEntered : .missionControlLeft))
             self?.focusFollowsMouse?.isPaused = isOpen
             guard !isOpen, let manager = self?.tilingManager else { return }
@@ -828,6 +829,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 remove: { [weak manager = tilingManager] id in try await manager?.destroySpace(id: id) },
                 status: { [weak manager = tilingManager] in manager?.capabilities[.spaceManagement] ?? .unavailable(code: .backendUnsupported, advice: "Not reported") },
                 retry: { [weak manager = tilingManager] in manager?.retrySpaceEditing() }),
+            runningSpaceMode: tilingManager?.spaceMode ?? .native,
+            unusedDesktops: { [weak manager = tilingManager] in manager?.unusedDesktops ?? [:] },
             ruleSpace: { [weak self] rule in
                 guard let self, let target = rule.space,
                       case .success(let space)? = ruleEngine?.targetSpace(target, display: rule.display, in: store.snapshot) else { return nil }

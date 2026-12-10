@@ -38,6 +38,41 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertNil(WorkspaceStore.workspace(ofSpaceID: 42), "a space of the window server")
     }
 
+    func testTheDesktopsOfADisplayAreTakenOverOnceWithTheirIdentities() {
+        var store = WorkspaceStore()
+        store.takeOver([(display: "MAIN", identities: ["D1", "D2", "D3"], shown: "D2"), (display: "SIDE", identities: [], shown: nil)])
+        store.settle(displays: both)
+        let spaces = store.spaces(on: both)
+        XCTAssertEqual(spaces.filter { $0.displayIdentifier == "MAIN" }.map(\.stableID), ["D1", "D2", "D3"],
+                       "a workspace for each desktop, with its settings")
+        XCTAssertEqual(spaces.filter { $0.displayIdentifier == "SIDE" }.map(\.stableID), ["workspace:4"],
+                       "a listing without identities takes over nothing")
+        XCTAssertEqual(spaces.first(where: \.isVisible)?.stableID, "D2", "the display shows the workspace of the desktop it showed")
+
+        store.remove(1_000_002 - WorkspaceStore.spaceIDBase, among: both)
+        store.takeOver([(display: "MAIN", identities: ["D1", "D2", "D3"], shown: "D1")])
+        XCTAssertEqual(store.spaces(on: both).filter { $0.displayIdentifier == "MAIN" }.map(\.stableID), ["D1", "D3"],
+                       "taken over once: a removed workspace does not come back")
+    }
+
+    /// A desktop standing in for a space of an unplugged display was taken over with its own identity, so the space's
+    /// name was missing and naming it again made a second entry of that name
+    func testAWorkspaceOfAStandInTakesTheIdentityItWasLent() {
+        var store = WorkspaceStore()
+        store.takeOver([(display: "MAIN", identities: ["D1", "STAND-IN"], shown: "D1")])
+        store.adopt(["STAND-IN": "AWAY-FIRST"])
+        store.settle(displays: both)
+        XCTAssertEqual(store.spaces(on: both).filter { $0.displayIdentifier == "MAIN" }.map(\.stableID), ["D1", "AWAY-FIRST"])
+    }
+
+    func testWorkspacesADisplayHasTakeTheIdentitiesByPosition() {
+        var store = twoDisplays()
+        store.takeOver([(display: "MAIN", identities: ["D1", "D2", "D3"], shown: nil)])
+        XCTAssertEqual(store.spaces(on: both).filter { $0.displayIdentifier == "MAIN" }.map(\.stableID), ["D1", "D2", "D3"])
+        XCTAssertEqual(store.spaces(on: both).filter { $0.displayIdentifier == "MAIN" }.map(\.id), [1_000_001, 1_000_003, 1_000_004],
+                       "the two it had keep their IDs, the third desktop gets a new workspace")
+    }
+
     func testADisplayWithoutWorkspacesGetsOne() {
         var store = WorkspaceStore()
         store.settle(displays: both)

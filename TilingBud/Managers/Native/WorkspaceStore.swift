@@ -24,10 +24,13 @@ nonisolated struct WorkspaceDisplay: Equatable {
 }
 
 nonisolated struct Workspace: Codable, Equatable {
-    /// Never given to another workspace; the `[[space]] id` is `workspace:<id>`
+    /// Never given to another workspace
     let id: Int
     /// UUID of the display the workspace belongs on
     var home: String
+    /// The stable ID of the Mission Control desktop it took over: its `[[space]]` entry (name, layout, display) and the
+    /// rules naming it apply in both space modes. Nil for a workspace created later, whose entry is `workspace:<id>`.
+    var identity: String?
 }
 
 nonisolated struct WorkspaceStore: Codable, Equatable {
@@ -41,6 +44,8 @@ nonisolated struct WorkspaceStore: Codable, Equatable {
     private(set) var membership: [Int: Int] = [:]
     /// Where each parked window was before it was parked
     var keptFrames: [Int: CGRect] = [:]
+    /// The displays whose Mission Control desktops were taken over, by UUID
+    private(set) var takenOver: Set<String> = []
 
     // MARK: - Space values
 
@@ -62,7 +67,7 @@ nonisolated struct WorkspaceStore: Codable, Equatable {
                 result.append(Space(
                     id: Self.spaceID(of: workspace.id), index: result.count + 1, label: "", type: .float,
                     display: display.number, hasFocus: isVisible && display.hasFocus, isVisible: isVisible,
-                    stableID: Self.stableID(of: workspace.id), displayPosition: position + 1,
+                    stableID: workspace.identity ?? Self.stableID(of: workspace.id), displayPosition: position + 1,
                     displayIdentifier: display.identifier, missionControlPosition: position + 1))
             }
         }
@@ -94,6 +99,46 @@ nonisolated struct WorkspaceStore: Codable, Equatable {
             let listed = self.listed(on: display.identifier, among: displays)
             if let current = shown[display.identifier], listed.contains(where: { $0.id == current }) { continue }
             shown[display.identifier] = listed.first?.id ?? create(on: display.identifier)
+        }
+    }
+
+    /// Workspaces that took over a desktop standing in for another one take the identity it was lent (`[[space]]` entry
+    /// of the space it stands in for)
+    /// - Parameter lent: Per desktop identity, the identity it is lent
+    mutating func adopt(_ lent: [String: String]) {
+        for index in workspaces.indices {
+            if let own = workspaces[index].identity, let borrowed = lent[own], !workspaces.contains(where: { $0.identity == borrowed }) {
+                workspaces[index].identity = borrowed
+            }
+        }
+    }
+
+    /// The workspace that took over the desktop with this identity
+    func workspace(withIdentity identity: String) -> Int? {
+        workspaces.first { $0.identity == identity }?.id
+    }
+
+    /// Takes over the Mission Control desktops of a display the first time it is seen: a workspace for each of its
+    /// desktops, in their order, with the desktop's identity, so the settings made for the desktops stay. Workspaces the
+    /// display has already take the identities by position. The display shows the workspace of the desktop it shows.
+    /// - Parameter desktops: Per display UUID, the stable IDs of its desktops in Mission Control's order and of the one
+    ///   it shows
+    mutating func takeOver(_ desktops: [(display: String, identities: [String], shown: String?)]) {
+        // A listing without the desktops' identities takes over nothing, the next one may have them
+        for (display, identities, shownIdentity) in desktops where !takenOver.contains(display) && !identities.isEmpty {
+            takenOver.insert(display)
+            let own = workspaces.indices.filter { workspaces[$0].home == display }
+            for (position, identity) in identities.enumerated() where !workspaces.contains(where: { $0.identity == identity }) {
+                if position < own.count {
+                    if workspaces[own[position]].identity == nil { workspaces[own[position]].identity = identity }
+                } else {
+                    workspaces.append(Workspace(id: nextID, home: display, identity: identity))
+                    nextID += 1
+                }
+            }
+            if let shownIdentity, let workspace = workspaces.first(where: { $0.identity == shownIdentity }) {
+                shown[display] = workspace.id
+            }
         }
     }
 

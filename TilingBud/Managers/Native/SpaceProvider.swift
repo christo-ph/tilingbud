@@ -76,6 +76,11 @@ protocol SpaceProvider: AnyObject {
 
     func setApplicationOnAllSpaces(pid: Int, enabled: Bool, restoreSpaceID: Int?) async throws
 
+    /// Per display (UUID), the Mission Control desktops the spaces leave unused, for Settings to name
+    var unusedDesktops: [String: Int] { get }
+    /// Mission Control is open (the spaces wait with what they would change on their own until it closes)
+    var missionControlIsOpen: Bool { get set }
+
     /// Whether windows wait out of view that quitting has to put back
     var hasParkedWindows: Bool { get }
     /// Puts every parked window back where it was, before TilingBud quits

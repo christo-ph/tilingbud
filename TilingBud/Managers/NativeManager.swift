@@ -54,6 +54,8 @@ internal class NativeManager: TilingManagerProtocol {
 
     /// The spaces of the space mode: listing, switching, moving windows between them, creating and removing them
     private let spaces: SpaceProvider
+    /// Whose spaces this session works on; a change in the file applies at the next start
+    let spaceMode: SpaceMode
     /// Windows that workspaces of TilingBud's own left parked (their session crashed, or the space mode changed since),
     /// put back after the first listing
     private var leftParked: WorkspaceMemory?
@@ -204,6 +206,7 @@ internal class NativeManager: TilingManagerProtocol {
         NativeCapabilities.applySelfTest(
             to: &statuses, source: source, ownPid: Int(ProcessInfo.processInfo.processIdentifier))
         ownCapabilities = statuses.filter { !Capability.decidedBySpaces.contains($0.key) }
+        self.spaceMode = spaceMode
         switch spaceMode {
         case .native:
             spaces = NativeSpaces(
@@ -379,6 +382,15 @@ internal class NativeManager: TilingManagerProtocol {
 
     /// Whether quitting has to put back windows of workspaces that are not shown
     var hasParkedWindows: Bool { spaces.hasParkedWindows }
+
+    /// Per display (UUID), the Mission Control desktops the spaces leave unused (only workspaces leave any)
+    var unusedDesktops: [String: Int] { spaces.unusedDesktops }
+
+    /// Mission Control is open: workspaces park and put back no window until it closes
+    var missionControlIsOpen: Bool {
+        get { spaces.missionControlIsOpen }
+        set { spaces.missionControlIsOpen = newValue }
+    }
 
     /// Puts back every window parked for a workspace that is not shown
     func putWindowsBack() async {

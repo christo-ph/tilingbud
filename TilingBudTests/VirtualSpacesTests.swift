@@ -121,9 +121,52 @@ final class VirtualSpacesTests: XCTestCase {
         XCTAssertEqual(read.listed.map(\.displayIdentifier), ["MAIN", "SIDE"])
         XCTAssertEqual(read.listed.map(\.space.hasFocus), [true, false])
         XCTAssertEqual(read.windows.map(\.id), [10, 12, 11], "window 30 is on another Mission Control space and left alone")
+        XCTAssertEqual(spaces.unusedDesktops, ["MAIN": 1], "the main display's second desktop is not used")
         XCTAssertEqual(read.windows.map(\.space), [first, first, side])
         XCTAssertTrue(host.placed.isEmpty, "no window moved")
         XCTAssertEqual(spaces.capabilities[.spaceSwitching]?.code, .spacesVirtual)
+    }
+
+    func testTheMissionControlDesktopsBecomeWorkspacesWithTheirSettings() {
+        make()
+        host.listed = [ListedSpace(space: Space(id: 1, index: 1, label: "", type: .bsp, display: 1, hasFocus: true, isVisible: true, stableID: "DEV"),
+                                   displayIdentifier: "MAIN", displayLocalIndex: 1),
+                       ListedSpace(space: Space(id: 2, index: 2, label: "", type: .bsp, display: 1, hasFocus: false, isVisible: false, stableID: "MAIL"),
+                                   displayIdentifier: "MAIN", displayLocalIndex: 2),
+                       desktop(5, display: 2, identifier: "SIDE", shown: true)]
+        let read = host.read()
+        XCTAssertEqual(read.listed.map(\.space.stableID), ["DEV", "MAIL", "workspace:3"],
+                       "the desktops' `[[space]]` entries apply to the workspaces that took them over")
+        XCTAssertEqual(read.listed.first?.space.isVisible, true, "the desktop shown is the workspace shown")
+
+        spaces.lendIdentity("AWAY-FIRST", toSpace: "MAIL")   // the second desktop stands in for an unplugged display's space
+        XCTAssertEqual(host.read().listed.map(\.space.stableID), ["DEV", "AWAY-FIRST", "workspace:3"], "the lent identity counts")
+    }
+
+    func testTheWindowOfADesktopRemovedInMissionControlWaitsParkedInTheWorkspaceOfItsDesktop() async throws {
+        make()
+        func named(_ desktop: ListedSpace, _ identity: String) -> ListedSpace {
+            var space = desktop.space
+            space.stableID = identity
+            return ListedSpace(space: space, displayIdentifier: desktop.displayIdentifier, displayLocalIndex: desktop.displayLocalIndex)
+        }
+        host.listed = [named(host.listed[0], "DEV"), named(host.listed[1], "MAIL"), host.listed[2]]
+        host.read()
+        XCTAssertEqual(spaces.unusedDesktops, ["MAIN": 1])
+
+        // The user removes the second desktop in Mission Control; macOS puts its window on the first
+        spaces.missionControlIsOpen = true
+        host.listed.remove(at: 1)
+        host.windows = host.windows.map { $0.space == 2 ? $0.withSpace(1) : $0 }
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.placed.isEmpty, "nothing is parked while Mission Control is open")
+
+        spaces.missionControlIsOpen = false
+        await letTheListingMatchFrames()
+        XCTAssertEqual(host.read().windows.first { $0.id == 30 }?.space, WorkspaceStore.spaceID(of: 2), "window 30 is in the workspace of its desktop")
+        XCTAssertEqual(host.frame(of: 30)?.minX, -399, "parked once Mission Control closed")
+        XCTAssertEqual(spaces.unusedDesktops, [:])
     }
 
     func testAWindowMovedToAHiddenWorkspaceIsParkedAndComesBackWhenItIsShown() async throws {
@@ -253,6 +296,69 @@ final class VirtualSpacesTests: XCTestCase {
         XCTAssertEqual(host.frame(of: 12), CGRect(x: 500, y: 100, width: 400, height: 300))
     }
 
+    /// Switching to an empty workspace went back to the one before after a second, until it was switched to several
+    /// times: no desktop took the focus, and the parked window that kept it counted as focused from outside
+    func testAParkedWindowThatKeepsTheFocusForAnEmptyWorkspaceDoesNotBringItsWorkspaceBack() async throws {
+        make()
+        spaces.placementEcho = .milliseconds(50)
+        host.read()
+        let other = try await spaces.createSpace(onDisplay: 2)   // the side display has no desktop to focus
+        focus(11)
+        try await spaces.switchToSpace(index: index(of: other))
+        host.read()
+        try await Task.sleep(for: .milliseconds(200))
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.read().listed.contains { $0.space.id == other && $0.space.isVisible }, "the empty workspace stays shown")
+
+        focus(10)     // the focus moves on
+        host.read()
+        focus(11)     // and comes back to the parked window: from outside now
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.read().listed.contains { $0.space.id == side && $0.space.isVisible }, "its workspace comes back")
+    }
+
+    /// Switching to an empty workspace brought the workspace with Finder's windows up: the switch focused the desktop,
+    /// and Finder put its last window in front, which was parked
+    func testAnAppTheSwitchFocusedPuttingAParkedWindowInFrontKeepsTheShownWorkspace() async throws {
+        make()
+        spaces.placementEcho = .zero
+        host.windows.append(Window(id: 98, pid: 990, app: "Finder", title: "Downloads", space: 1,
+                                   frame: Window.WindowFrame(x: 300, y: 100, w: 400, h: 300), hasFocus: false, state: .shown, isSticky: false))
+        host.read()
+        let empty = try await spaces.createSpace(onDisplay: 1)
+        try await spaces.switchToSpace(index: index(of: empty))
+        XCTAssertEqual(focuser.focused.last, 99, "the desktop, Finder's")
+        focus(98)     // Finder puts its window in front
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.read().listed.contains { $0.space.id == empty && $0.space.isVisible }, "the empty workspace stays shown")
+        XCTAssertEqual(host.frame(of: 98)?.minX, -399, "Finder's window stays parked")
+    }
+
+    /// Closing a Safari window brought another workspace up: Safari focused its next window, which was parked there
+    func testAnAppFocusingItsNextWindowAfterOneClosedKeepsTheShownWorkspace() async throws {
+        make()
+        spaces.placementEcho = .zero
+        host.read()
+        let other = try await spaces.createSpace(onDisplay: 1)
+        // Windows 10 and 12 are windows of one app; 12 waits in the other workspace
+        host.windows = host.windows.map { $0.id == 12 ? Window(id: 12, pid: 100, app: "Notes", title: "Window 12", space: 1,
+                                                                frame: $0.frame, hasFocus: false, state: .shown, isSticky: false) : $0 }
+        _ = try await spaces.move(windowIDs: [12], toSpace: other, follow: false)
+        focus(10)
+        host.read()
+        await letTheListingMatchFrames()
+
+        host.windows.removeAll { $0.id == 10 }   // window 10 closes
+        focus(12)                                // and its app focuses window 12
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.read().listed.contains { $0.space.id == first && $0.space.isVisible }, "the shown workspace stays")
+        XCTAssertEqual(host.frame(of: 12)?.minX, -399, "window 12 stays parked")
+        XCTAssertEqual(focuser.focused.last, 99, "the shown workspace's desktop gets the focus back")
+    }
+
     func testTheFocusAParkedWindowKeepsRightAfterASwitchIsNoFocusFromOutside() async throws {
         make()
         host.read()
@@ -278,6 +384,7 @@ final class VirtualSpacesTests: XCTestCase {
         host.windows[0] = window(10, space: 9)
         XCTAssertEqual(host.read().windows.map(\.id), [11], "the main display shows no workspace's window")
         XCTAssertEqual(host.presented.listed.map(\.space.id), [first, side], "the workspaces stay")
+        XCTAssertEqual(spaces.unusedDesktops, ["MAIN": 1], "a full-screen space covers the used desktop, it does not free it")
 
         host.listed[0] = desktop(1, display: 1, identifier: "MAIN", shown: true, focused: true)
         host.listed.remove(at: 2)
@@ -436,7 +543,7 @@ final class VirtualSpacesBackendTests: XCTestCase {
         try XCTSkipIf(manager.capabilities[.spaceListing]?.isAvailable != true, "space listing unavailable")
         let snapshot = try await manager.querySnapshot()
         XCTAssertEqual(snapshot.spaces.map(\.id), [WorkspaceStore.spaceID(of: 1)])
-        XCTAssertEqual(snapshot.spaces.first?.stableID, "workspace:1")
+        XCTAssertEqual(snapshot.spaces.first?.stableID, "display:MAIN", "the identity of the desktop it took over, so its settings apply")
         XCTAssertEqual(Set(snapshot.windows.map(\.id)), [10, 11])
         XCTAssertTrue(snapshot.windows.allSatisfy { $0.space == WorkspaceStore.spaceID(of: 1) })
         XCTAssertEqual(manager.capabilities[.windowMove]?.code, .spacesVirtual)
