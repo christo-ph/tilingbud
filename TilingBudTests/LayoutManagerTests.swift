@@ -20,6 +20,8 @@ final class FakePlacer {
     var maximumWidth: [Int: CGFloat] = [:]
     /// Points a window adds to its width after every placement
     var grows: [Int: CGFloat] = [:]
+    /// Points a window narrows at most per placement (Word after a zoom)
+    var shrinksAtMost: [Int: CGFloat] = [:]
     /// Frames a window keeps once instead of the one asked for (macOS still holding its own arrangement)
     var holdsOnce: [Int: CGRect] = [:]
     /// Windows that cannot be reached (their app not ready yet)
@@ -36,6 +38,9 @@ final class FakePlacer {
             var actual = frame
             actual.size.width = min(max(frame.width, minimumWidth[id] ?? 0), maximumWidth[id] ?? .infinity) + (grows[id] ?? 0)
             actual.size.height = max(frame.height, minimumHeight[id] ?? 0)
+            if let step = shrinksAtMost[id], let current = frames[id], actual.width < current.width - step {
+                actual.size.width = current.width - step
+            }
             if let held = holdsOnce.removeValue(forKey: id) { actual = held }
             frames[id] = actual
             results[id] = .placed(FrameResult(requested: frame, actual: actual))
@@ -2272,6 +2277,16 @@ final class LayoutManagerTests: XCTestCase {
         XCTAssertEqual(manager.reports, [LayoutReport(windowID: 2, spaceID: 1, reason: .fixedSize)])
         await run(manager, [window(1), window(2, x: 500)])
         XCTAssertEqual(placer.frames[1]?.width, 1000, "the other window takes the space")
+    }
+
+    /// After a zoom, Word narrowed by about 230 pt per placement, and the layout left it floating after four
+    func testAWindowThatComesCloserWithEveryPlacementGetsToItsPlace() async {
+        let manager = makeManager()
+        placer.frames[2] = CGRect(x: 0, y: 25, width: 3000, height: 600)
+        placer.shrinksAtMost[2] = 230
+        await run(manager, [window(1), window(2, x: 500)])
+        XCTAssertTrue(manager.reports.isEmpty, "not floating")
+        XCTAssertEqual(placer.frames[2]?.width ?? 0, placer.frames[1]?.width ?? 0, accuracy: 2, "the two share the width")
     }
 
     func testAWindowThatKeepsGrowingEndsUpFloatingWithAReport() async {
