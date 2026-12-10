@@ -19,6 +19,12 @@ nonisolated enum SpaceMode: String, CaseIterable, Equatable {
     case native
     /// Workspaces of TilingBud's own
     case virtual
+
+    /// The mode recommended for a macOS version: workspaces where windows reach another Mission Control space only by a
+    /// visible drag (they move no window between Mission Control spaces)
+    static func recommended(for profile: MacOSVersionProfile = .current) -> SpaceMode {
+        profile.movesWindowsByDragFirst ? .virtual : .native
+    }
 }
 
 extension Capability {

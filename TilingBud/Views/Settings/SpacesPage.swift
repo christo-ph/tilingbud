@@ -552,6 +552,8 @@ struct SpaceModeSection: View {
     /// Displays with Mission Control spaces that workspaces leave unused, main display first
     let unused: [(display: String, count: Int)]
     var restart: () -> Void = { PermissionGuidePanel.reopenTilingBud() }
+    /// The mode recommended for this Mac's macOS
+    var recommended = SpaceMode.recommended()
 
     /// The displays of `counts` (by UUID) with their names, in the order of `displays`
     static func unused(_ counts: [String: Int], displays: [DisplayFacts]) -> [(display: String, count: Int)] {
@@ -569,11 +571,18 @@ struct SpaceModeSection: View {
         Section {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(SpaceMode.allCases, id: \.self) { mode in
-                    SpaceModeCard(mode: mode, isChosen: configuration.config.spaces == mode) { Self.choose(mode, in: configuration) }
+                    SpaceModeCard(mode: mode, isChosen: configuration.config.spaces == mode, isRecommended: recommended == mode) {
+                        Self.choose(mode, in: configuration)
+                    }
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 4)
+            if recommended == .virtual {
+                Text("Recommended on this Mac: this macOS moves a window to another Mission Control space only by a visible drag.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
             if configuration.config.spaces != running {
                 HStack {
                     Label("Takes effect when TilingBud starts again.", systemImage: "info.circle")
@@ -610,6 +619,7 @@ struct SpaceModeSection: View {
 private struct SpaceModeCard: View {
     let mode: SpaceMode
     let isChosen: Bool
+    let isRecommended: Bool
     let choose: () -> Void
 
     private var title: String {
@@ -643,7 +653,17 @@ private struct SpaceModeCard: View {
                         .font(.title3)
                         .foregroundStyle(isChosen ? Color.accentColor : Color.secondary)
                 }
-                Text(title).font(.headline)
+                HStack(spacing: 6) {
+                    Text(title).font(.headline)
+                    if isRecommended {
+                        Text("Recommended")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.18)))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(points, id: \.self) { point in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -669,7 +689,7 @@ private struct SpaceModeCard: View {
 
 /// A small picture of a space mode: three desktops side by side, or one display whose hidden windows wait at its lower
 /// edge
-private struct SpaceModePicture: View {
+struct SpaceModePicture: View {
     let mode: SpaceMode
 
     var body: some View {

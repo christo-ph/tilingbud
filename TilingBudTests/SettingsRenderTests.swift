@@ -215,9 +215,16 @@ final class SettingsRenderTests: XCTestCase {
         let text = try String(contentsOf: configuration.fileURL, encoding: .utf8)
         XCTAssertTrue(text.contains("spaces = \"virtual\""), text)
         for running in SpaceMode.allCases {
-            let section = SpaceModeSection(configuration: configuration, running: running, unused: [(display: "Monitor 27", count: 2)])
+            let section = SpaceModeSection(configuration: configuration, running: running, unused: [(display: "Monitor 27", count: 2)],
+                                           recommended: running)
             XCTAssertGreaterThan(render(Form { section }).fittingSize.height, 0, running.rawValue)
         }
+    }
+
+    func testWorkspacesAreRecommendedWhereWindowsReachAnotherSpaceOnlyByDrag() {
+        XCTAssertEqual(SpaceMode.recommended(for: .standard), .virtual, "27.3 and later: macOS refuses the direct move")
+        XCTAssertEqual(SpaceMode.recommended(for: .profile(for: MacOSVersion(major: 27, minor: 2))), .native)
+        XCTAssertEqual(SpaceMode.recommended(for: .profile(for: MacOSVersion(major: 26, minor: 6))), .native)
     }
 
     func testUnusedMissionControlSpacesAreNamedByDisplayInTheDisplaysOrder() {
