@@ -80,43 +80,6 @@ final class WindowMoveLogicTests: XCTestCase {
         return manager
     }
 
-    func testMoveIsRequestedAndVerified() async throws {
-        let manager = try makeManager()
-        try await manager.moveWindow(id: 10, toSpace: 4)
-        XCTAssertEqual(mover.requests.first?.ids, [10])
-        XCTAssertEqual(mover.requests.first?.space, 4)
-        let windows = try await manager.querySnapshot().windows
-        XCTAssertEqual(windows.first { $0.id == 10 }?.space, 4)
-    }
-
-    func testMoveIgnoredBySystemReportsFailure() async throws {
-        let manager = try makeManager()
-        mover.effective = false
-        do {
-            try await manager.moveWindow(id: 10, toSpace: 4)
-            XCTFail("a move the system ignored must not count as success")
-        } catch let error as TilingManagerError {
-            guard case .operationFailed = error else { return XCTFail("wrong error \(error)") }
-        }
-    }
-
-    func testRequestNotAcceptedReportsFailure() async throws {
-        let manager = try makeManager()
-        mover.accepts = false
-        do {
-            try await manager.moveWindow(id: 10, toSpace: 4)
-            XCTFail("expected an error")
-        } catch let error as TilingManagerError {
-            guard case .operationFailed = error else { return XCTFail("wrong error \(error)") }
-        }
-    }
-
-    func testWindowAlreadyOnTargetNeedsNoRequest() async throws {
-        let manager = try makeManager()
-        try await manager.moveWindow(id: 10, toSpace: 1)
-        XCTAssertTrue(mover.requests.isEmpty)
-    }
-
     func testUnknownSpaceAndFullscreenSpaceAreRejectedWithoutMoving() async throws {
         let manager = try makeManager()
         for target in [9, 30] {
@@ -138,47 +101,6 @@ final class WindowMoveLogicTests: XCTestCase {
         } catch let error as TilingManagerError {
             guard case .windowNotFound = error else { return XCTFail("wrong error \(error)") }
         }
-    }
-
-    func testMoveIsUnsupportedWhenTheSystemHasNoMoveOperation() async {
-        let manager = NativeManager(
-            api: SkyLightAPI(lookup: { _ in nil }), source: MutableSource(),
-            moveStrategies: [BridgedMoveStrategy(mover: FakeMover())])
-        XCTAssertFalse(manager.capabilities[.windowMove]?.isAvailable ?? true)
-        do {
-            try await manager.moveWindow(id: 10, toSpace: 4)
-            XCTFail("expected an error")
-        } catch let error as TilingManagerError {
-            guard case .unsupported = error else { return XCTFail("wrong error \(error)") }
-        } catch { /* window lookup may fail first without space data; acceptable */ }
-    }
-
-    func testAllWindowsOfAnAppAreMovedWithPerWindowResults() async throws {
-        let manager = try makeManager()
-        let results = try await manager.moveApplicationWindows(pid: 100, toSpace: 4)
-        XCTAssertEqual(results, [10: .moved, 11: .moved])
-        XCTAssertEqual(Set(mover.requests.first?.ids ?? []), [10, 11])
-    }
-
-    func testPartialMoveReportsEachWindowSeparately() async throws {
-        let manager = try makeManager()
-        // The system moves window 10 only
-        final class SelectiveMover: WindowMoving {
-            var isSupported: Bool { true }
-            let source: MutableSource
-            init(_ source: MutableSource) { self.source = source }
-            func requestMove(windowIDs: [Int], toSpaceID spaceID: Int) -> Bool {
-                source.windowSpaces[10] = [spaceID]
-                return true
-            }
-        }
-        let selective = NativeManager(
-            api: .system, source: source, moveStrategies: [BridgedMoveStrategy(mover: SelectiveMover(source))],
-            moveVerificationTimeout: .milliseconds(150))
-        let results = try await selective.moveApplicationWindows(pid: 100, toSpace: 4)
-        XCTAssertEqual(results[10], .moved)
-        if case .failed? = results[11] {} else { XCTFail("window 11 was not moved: \(String(describing: results[11]))") }
-        _ = manager
     }
 
     func testAppWithoutWindowsIsRejected() async throws {
@@ -286,154 +208,6 @@ final class WindowMoveStrategyChainTests: XCTestCase {
             .available(mechanism: .moveDrag, verification: .unverified))
     }
 
-    func testStrategyWithoutEffectFallsThroughAndIsNotTriedAgain() async throws {
-        let bridged = FakeStrategy(.bridgedOperation, effective: false, source: source)
-        let drag = FakeStrategy(.dragDuringSwitch, effective: true, source: source)
-        let manager = try makeManager([bridged, drag])
-
-        try await manager.moveWindow(id: 10, toSpace: 4)
-        XCTAssertEqual(source.windowSpaces[10], [4])
-        XCTAssertEqual(bridged.calls, 1)
-        XCTAssertEqual(drag.calls, 1)
-        XCTAssertEqual(
-            manager.capabilities[.windowMove],
-            .available(mechanism: .moveDrag, verification: .verified))
-
-        try await manager.moveWindow(id: 12, toSpace: 4)
-        XCTAssertEqual(bridged.calls, 1, "a strategy without effect is not tried again in this session")
-        XCTAssertEqual(drag.calls, 2)
-    }
-
-    func testMovesRequestedTogetherRunOneAfterTheOther() async throws {
-        let drag = FakeStrategy(.dragDuringSwitch, effective: true, source: source)
-        let manager = try makeManager([drag])
-        async let first: Void = manager.moveWindow(id: 10, toSpace: 4)
-        async let second: Void = manager.moveWindow(id: 12, toSpace: 4)
-        _ = try await (first, second)
-        XCTAssertEqual(drag.calls, 2)
-        XCTAssertEqual(drag.maxInFlight, 1, "two drags at once would grab each other's windows")
-        XCTAssertEqual(source.windowSpaces[10], [4])
-        XCTAssertEqual(source.windowSpaces[12], [4])
-    }
-
-    func testVerifiedStrategyStaysInUseAfterALaterFailure() async throws {
-        let drag = FakeStrategy(.dragDuringSwitch, effective: true, source: source)
-        let manager = try makeManager([drag])
-        try await manager.moveWindow(id: 10, toSpace: 4)
-
-        drag.effective = false
-        do {
-            try await manager.moveWindow(id: 12, toSpace: 4)
-            XCTFail("the second move had no effect")
-        } catch let error as TilingManagerError {
-            guard case .operationFailed = error else { return XCTFail("wrong error \(error)") }
-        }
-        XCTAssertEqual(
-            manager.capabilities[.windowMove],
-            .available(mechanism: .moveDrag, verification: .verified),
-            "one failed window does not switch off a strategy that worked")
-
-        drag.effective = true
-        try await manager.moveWindow(id: 12, toSpace: 4)
-        XCTAssertEqual(drag.calls, 3)
-    }
-
-    func testFollowIsPassedOnAndRulesDoNotFollow() async throws {
-        let drag = FakeStrategy(.dragDuringSwitch, effective: true, source: source)
-        let manager = try makeManager([drag])
-        try await manager.moveWindow(id: 10, toSpace: 4, follow: true)
-        XCTAssertEqual(source.shown, 4, "the target is shown after a followed move")
-        source.shown = 1
-        _ = try await manager.moveApplicationWindows(pid: 200, toSpace: 4)
-        XCTAssertEqual(drag.returnedToOrigin, [false, true])
-        XCTAssertEqual(source.shown, 1, "moves of rules do not follow")
-    }
-
-    func testUnsuitableWindowDoesNotSwitchTheStrategyOff() async throws {
-        let drag = FakeStrategy(.dragDuringSwitch, effective: true, source: source)
-        drag.windowProblem = "Window 12 did not follow the grab at its title bar"
-        let bridged = FakeStrategy(.bridgedOperation, effective: false, source: source)
-        let manager = try makeManager([drag, bridged])
-
-        let results = try await manager.moveApplicationWindows(pid: 200, toSpace: 4)
-        if case .failed? = results[12] {} else { XCTFail("the window was not moved") }
-        XCTAssertEqual(bridged.calls, 1, "the next strategy may still try the window")
-        XCTAssertEqual(manager.capabilities[.windowMove]?.code, .moveDrag,
-                       "the drag stays: the window was the problem")
-
-        drag.windowProblem = nil
-        try await manager.moveWindow(id: 10, toSpace: 4)
-        XCTAssertEqual(source.windowSpaces[10], [4])
-    }
-
-    func testVanishedWindowDoesNotDemoteTheStrategy() async throws {
-        let bridged = FakeStrategy(.bridgedOperation, effective: false, source: source)
-        let manager = try makeManager([bridged])
-        bridged.sideEffect = { [source] windows in windows.forEach { source.windowSpaces[$0.id] = nil } }
-
-        let results = try await manager.moveApplicationWindows(pid: 200, toSpace: 4)
-        if case .failed? = results[12] {} else { XCTFail("the closed window cannot count as moved") }
-        XCTAssertTrue(manager.capabilities[.windowMove]?.isAvailable ?? false, "the strategy stays in use")
-
-        bridged.sideEffect = nil
-        bridged.effective = true
-        try await manager.moveWindow(id: 10, toSpace: 4)
-        XCTAssertEqual(bridged.calls, 2)
-    }
-
-    func testLastRemainingStrategyIsNotSwitchedOff() async throws {
-        let bridged = FakeStrategy(.bridgedOperation, effective: false, source: source)
-        let drag = FakeStrategy(.dragDuringSwitch, effective: false, source: source)
-        let manager = try makeManager([bridged, drag])
-        let results = try await manager.moveApplicationWindows(pid: 200, toSpace: 4)
-        if case .failed? = results[12] {} else { XCTFail("nothing moved the window") }
-
-        // The bridged move is dropped for the session; the drag is the last one and stays
-        XCTAssertEqual(
-            manager.capabilities[.windowMove],
-            .available(mechanism: .moveDrag, verification: .unverified))
-        drag.effective = true
-        try await manager.moveWindow(id: 10, toSpace: 4)
-        XCTAssertEqual(bridged.calls, 1)
-        XCTAssertEqual(drag.calls, 2)
-    }
-
-    func testMoveIsUnavailableWhenNoStrategyCanRun() async throws {
-        let bridged = FakeStrategy(.bridgedOperation, effective: true, source: source)
-        bridged.reason = "not found"
-        let drag = FakeStrategy(.dragDuringSwitch, effective: true, source: source)
-        drag.reason = "needs Accessibility"
-        let manager = NativeManager(api: .system, source: source, moveStrategies: [bridged, drag])
-        try XCTSkipIf(manager.capabilities[.windowMove]?.code == .missingMoveCheck)
-        let reason = try XCTUnwrap(manager.capabilities[.windowMove]?.reason)
-        XCTAssertTrue(reason.contains("not found") && reason.contains("needs Accessibility"), reason)
-        do {
-            try await manager.moveWindow(id: 10, toSpace: 4)
-            XCTFail("expected unsupported")
-        } catch let error as TilingManagerError {
-            guard case .unsupported = error else { return XCTFail("wrong error \(error)") }
-        }
-    }
-
-    func testOwnWindowsCannotConfirmTheStrategy() async throws {
-        // TilingBud's own windows are not part of the snapshot, so they can neither be moved through
-        // the backend nor confirm a strategy; only another app's window does
-        let ownPid = Int(ProcessInfo.processInfo.processIdentifier)
-        source.windows.append(info(40, pid: ownPid, app: "TilingBud"))
-        source.windowSpaces[40] = [1]
-        let manager = try makeManager([FakeStrategy(.bridgedOperation, effective: true, source: source)])
-        do {
-            try await manager.moveWindow(id: 40, toSpace: 4)
-            XCTFail("own window must not be movable")
-        } catch let error as TilingManagerError {
-            guard case .windowNotFound = error else { return XCTFail("wrong error \(error)") }
-        }
-        XCTAssertEqual(manager.capabilities[.windowMove]?.verification, .unverified)
-
-        try await manager.moveWindow(id: 10, toSpace: 4)
-        XCTAssertEqual(manager.capabilities[.windowMove]?.verification, .verified)
-    }
-
     func testRequirementsOfTheFirstStrategyAreRequiredAndOfLaterOnesOptional() throws {
         let drag = FakeStrategy(.dragDuringSwitch, effective: true, source: source)
         drag.requirements = [.systemShortcut(id: 81)]
@@ -534,67 +308,6 @@ final class ProcessAssignmentMoveTests: XCTestCase {
         XCTAssertEqual(strategy.unavailability()?.code, .missingProcessAssignment)
     }
 
-    func testAllWindowsOfAnAppMoveByAssignmentWithoutADrag() async throws {
-        let manager = try makeManager()
-        let results = try await manager.moveApplicationWindows(pid: 100, toSpace: 4)
-        XCTAssertEqual(results, [10: .moved, 11: .moved])
-        XCTAssertEqual(assigner.calls.map(\.space), [4, 0])
-        XCTAssertEqual(drag.calls, 0)
-        XCTAssertEqual(manager.capabilities[.windowMove]?.code, .moveDrag,
-                       "the single-window strategy stays the one shown")
-    }
-
-    func testTheOnlyWindowOfAnAppMovesByAssignment() async throws {
-        let manager = try makeManager()
-        try await manager.moveWindow(id: 12, toSpace: 4)
-        XCTAssertEqual(assigner.calls.map(\.pid), [200, 200])
-        XCTAssertEqual(drag.calls, 0)
-        XCTAssertEqual(source.windowSpaces[12], [4])
-    }
-
-    func testOneOfSeveralWindowsOfAnAppMovesByTheProfileOrder() async throws {
-        let manager = try makeManager()
-        try await manager.moveWindow(id: 10, toSpace: 4)
-        XCTAssertTrue(assigner.calls.isEmpty, "the assignment would take the app's other window along")
-        XCTAssertEqual(drag.calls, 1)
-        XCTAssertEqual(source.windowSpaces[10], [4])
-        XCTAssertEqual(source.windowSpaces[11], [1])
-    }
-
-    func testAnAssignmentWithoutEffectFallsBackToTheDragAndIsDroppedForTheSession() async throws {
-        assigner.effective = false
-        let manager = try makeManager()
-        let results = try await manager.moveApplicationWindows(pid: 100, toSpace: 4)
-        XCTAssertEqual(results, [10: .moved, 11: .moved])
-        XCTAssertEqual(assigner.calls.map(\.space), [4, 0], "released although nothing moved")
-        XCTAssertEqual(drag.calls, 1)
-
-        try await manager.moveWindow(id: 12, toSpace: 4)
-        XCTAssertEqual(assigner.calls.count, 2, "not tried again in this session")
-        XCTAssertEqual(drag.calls, 2)
-    }
-
-    func testARefusedAssignmentIsDroppedForTheSession() async throws {
-        assigner.result = 1000
-        let manager = try makeManager()
-        try await manager.moveWindow(id: 12, toSpace: 4)
-        XCTAssertEqual(drag.calls, 1)
-        _ = try await manager.moveApplicationWindows(pid: 100, toSpace: 4)
-        XCTAssertEqual(assigner.calls.filter { $0.space != 0 }.count, 1, "not tried again in this session")
-    }
-
-    func testAFailedMoveNamesTheDesktopNotTheSpaceID() async throws {
-        assigner.effective = false
-        drag.effective = false
-        let manager = try makeManager()
-        do {
-            try await manager.moveWindow(id: 12, toSpace: 4)
-            XCTFail("nothing moved the window")
-        } catch let error as TilingManagerError {
-            guard case .operationFailed(let message) = error else { return XCTFail("wrong error \(error)") }
-            XCTAssertEqual(message.english, "The system did not move window 12 to desktop 2")
-        }
-    }
 }
 
 /// Opt in (TEST_RUNNER_TILINGBUD_LIVE_MOVE=1). Moves a window of another app with each single-window move strategy on
@@ -821,16 +534,6 @@ final class HiddenWindowTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(200))
     }
 
-    func testAWindowThatHidesWithItsAppGoesToTheShownSpace() async throws {
-        let bridged = FakeStrategy(.bridgedOperation, effective: true, source: source)
-        let drag = FakeStrategy(.dragDuringSwitch, effective: true, source: source)
-        let manager = try makeManager([bridged, drag])
-        await hideWindow20(manager)
-        await letHiddenWindowsGoAlong(manager)
-        XCTAssertEqual(source.windowSpaces[20], [1], "on the shown space, where its app shows it again")
-        XCTAssertEqual(drag.calls, 0)
-    }
-
     func testTheSnapshotListsAWindowThatHidesWithItsAppOnNoSpace() async throws {
         let manager = try makeManager([FakeStrategy(.bridgedOperation, effective: true, source: source)])
         await hideWindow20(manager)
@@ -888,22 +591,4 @@ final class HiddenWindowTests: XCTestCase {
         XCTAssertEqual(source.windowSpaces[20], [4])
     }
 
-    func testASwitchTakesTheHiddenWindowsOfTheAppInFrontThereAlong() async throws {
-        // App 300 also has window 21 on space 1, which hides; on space 4 its window 20 is in front
-        source.windows.append(info(21, pid: 300))
-        source.windowSpaces[21] = [1]
-        let bridged = FakeStrategy(.bridgedOperation, effective: true, source: source)
-        let manager = try makeManager([bridged])
-        source.front = 300
-        await letHiddenWindowsGoAlong(manager)
-        source.front = 100
-        source.orderedOut = [21]
-        await nextSnapshot()
-        await letHiddenWindowsGoAlong(manager)
-        XCTAssertEqual(source.windowSpaces[21], [1], "already on the shown space")
-
-        try await manager.switchToSpace(index: 2)
-        XCTAssertEqual(source.windowSpaces[21], [4], "moved before the switch, where app 300 is activated on arrival")
-        XCTAssertEqual(source.shown, 4)
-    }
 }

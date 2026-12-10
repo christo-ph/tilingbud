@@ -172,63 +172,6 @@ final class WindowFocusLogicTests: XCTestCase {
         XCTAssertEqual(focuser.requests.map(\.onOtherSpace), [true, false, false], "focused again until it had focus")
     }
 
-    func testASwipeBringsBackTheLastActiveWindowOfTheSpace() async throws {
-        let focuser = RecordingFocuser()
-        let manager = makeManager(focuser: focuser)
-        try XCTSkipIf(manager.capabilities[.spaceSwitching]?.isAvailable != true, "space switching unavailable")
-        // Window 11 was the one in use on space 4
-        manager.focusHistory.record([Window(id: 11, pid: 200, app: "There", title: "", space: 4,
-                                            frame: Window.WindowFrame(x: 0, y: 0, w: 400, h: 300), hasFocus: true,
-                                            state: .otherSpace, isSticky: false)])
-        var events: [String] = []
-        manager.onSpaceSwitchStarting = { space, window in events.append("start \(space) \(window.map(String.init) ?? "-")") }
-        manager.onSpaceSwitchEnded = { events.append("end, \(focuser.requests.count) focus") }
-
-        try await manager.switchToSpace(index: 2)
-        XCTAssertEqual(driver.swipes, 1, "the space came by swipe")
-        XCTAssertEqual(focuser.requests.last, FocusRequest(windowID: 11, pid: 200, onOtherSpace: false,
-                                                           originSpaceID: nil, originFrontPid: nil))
-        XCTAssertEqual(events, ["start 4 11", "end, 1 focus"], "announced with the window to get the focus, ended after the focus")
-    }
-
-    func testAWindowOnAllSpacesKeepsTheFocusThroughASwitch() async throws {
-        let focuser = RecordingFocuser()
-        let manager = makeManager(focuser: focuser)
-        try XCTSkipIf(manager.capabilities[.spaceSwitching]?.isAvailable != true, "space switching unavailable")
-        manager.focusHistory.record([Window(id: 11, pid: 200, app: "There", title: "", space: 4,
-                                            frame: Window.WindowFrame(x: 0, y: 0, w: 400, h: 300), hasFocus: true,
-                                            state: .otherSpace, isSticky: false)])
-        source.frontmost = 300   // window 12, on both spaces, has the focus
-        var announced: [Int?] = []
-        manager.onSpaceSwitchStarting = { _, window in announced.append(window) }
-
-        try await manager.switchToSpace(index: 2)
-        XCTAssertEqual(announced, [nil], "the focus stays where it is")
-        XCTAssertEqual(focuser.requests.last, FocusRequest(windowID: 12, pid: 300, onOtherSpace: false,
-                                                           originSpaceID: nil, originFrontPid: nil))
-        XCTAssertEqual(manager.focusHistory.lastFocused(onSpace: 4)?.windowID, 11,
-                       "the space keeps its last active window for the switch after the focus left the window on all spaces")
-    }
-
-    func testTheFocusMovingToASpaceShownOnAnotherDisplayIsShownAtOnce() async throws {
-        let focuser = RecordingFocuser()
-        let manager = makeManager(focuser: focuser)
-        source.secondDisplay = true
-        try XCTSkipIf(manager.capabilities[.spaceSwitching]?.isAvailable != true, "space switching unavailable")
-        manager.focusHistory.record([Window(id: 14, pid: 400, app: "Beside", title: "", space: 7,
-                                            frame: Window.WindowFrame(x: 0, y: 0, w: 400, h: 300), hasFocus: true,
-                                            state: .shown, isSticky: false)])
-        focuser.onFocus = { [source] request in source.frontmost = request.pid }
-        var events: [String] = []
-        manager.onSpaceSwitchStarting = { space, window in events.append("start \(space) \(window.map(String.init) ?? "-")") }
-        manager.onSpaceSwitchEnded = { [source] in events.append("end, front \(source.frontmost)") }
-
-        try await manager.switchToSpace(index: 3)
-        XCTAssertEqual(driver.swipes, 0, "the space is shown already")
-        XCTAssertEqual(focuser.requests.last?.windowID, 14)
-        XCTAssertEqual(events, ["start 7 14", "end, front 400"], "announced, ended once its app is in front")
-    }
-
     func testAnAppWithAWindowHereGetsItsSpaceShownBeforeTheFocus() async throws {
         let focuser = RecordingFocuser()
         let manager = makeManager(focuser: focuser)

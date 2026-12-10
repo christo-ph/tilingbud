@@ -4,7 +4,9 @@
 ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black?logo=apple)
 [![Sponsor](https://img.shields.io/badge/sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/christo-ph)
 
-A tiling window manager for macOS that works on the real Mission Control spaces, with System Integrity Protection on.
+A tiling window manager for macOS with its own workspaces, with System Integrity Protection on. Every window stays on
+the desktop macOS shows; the windows of the workspaces not shown wait in a corner of the screen, so switching is instant
+and needs neither the Dock nor Mission Control.
 TilingBud lives in the menu bar: it shows your spaces and their windows, arranges the windows of each space by itself,
 and moves and focuses windows across spaces and displays. No scripting addition, no SIP changes.
 

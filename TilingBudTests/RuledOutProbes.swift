@@ -563,23 +563,35 @@ final class RuledOutProbes: XCTestCase {
         }
     }
 
-    /// Removing a desktop without Mission Control: a desktop added through Mission Control (the app's way) is removed
+    /// Removing a desktop without Mission Control: a desktop added through Mission Control is removed
     /// with `SLSBridgedSpaceDestroyOperation`; Mission Control removes it if the bridge did not. A lead until 27.3
     /// (26C5056a), where the desktop stayed: ruled out since, the probe fails when it works again
     func testRemovingADesktopThroughTheBridge() async throws {
         try await probe("TILINGBUD_LIVE_PROBE_SPACE_DESTROY", feature: "removing a desktop through the bridge") {
             guard AXIsProcessTrusted() else { return .undecided(reason: "no Accessibility access (adding the desktop needs Mission Control)") }
-            // A Mission Control failure kept in the test host's standard defaults would switch space editing off in the app
-            let suite = "TilingBudProbeSpaceDestroy-\(UUID().uuidString)"
-            guard let failures = UserDefaults(suiteName: suite) else { return .undecided(reason: "no defaults suite") }
-            defer { failures.removePersistentDomain(forName: suite) }
-            let manager = NativeManager(spaceEditingRecord: failures)
-            let added = try await manager.createSpace(onDisplay: nil)
+            // Through Mission Control itself: the app's spaces are TilingBud's own workspaces
+            let server = SystemWindowServer(api: .system)
+            guard let display = server.focusedDisplayIdentifier() else { return .undecided(reason: "no focused display") }
+            func desktops() -> [Int] {
+                (server.displaySpaces() ?? []).first { ($0["Display Identifier"] as? String) == display }
+                    .flatMap { $0["Spaces"] as? [[String: Any]] }?.compactMap { $0["ManagedSpaceID"] as? Int } ?? []
+            }
+            let before = Set(desktops())
+            let editor = MissionControlEditor()
+            try await editor.addSpace(onDisplay: display)
+            var added: Int?
+            for _ in 0..<50 where added == nil {
+                try await Task.sleep(for: .milliseconds(100))
+                added = Set(desktops()).subtracting(before).first
+            }
+            guard let added else { return .undecided(reason: "Mission Control added no desktop") }
             _ = destroySpaceThroughTheBridge(added)
             try await Task.sleep(for: .seconds(1.5))
-            let removed = try await !manager.querySnapshot().spaces.contains { $0.id == added }
+            let removed = !desktops().contains(added)
             lines.append("desktop \(added) added through Mission Control, removed through the bridge: \(removed)")
-            if !removed { try await manager.destroySpace(id: added) }
+            if !removed, let index = desktops().firstIndex(of: added) {
+                try await editor.removeSpace(atPosition: index + 1, onDisplay: display)
+            }
             return .ruledOut([("bridged space destroy", removed)])
         }
     }

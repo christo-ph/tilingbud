@@ -269,15 +269,12 @@ final class NativeManagerQueryTests: XCTestCase {
         let manager = manager(source)
         try XCTSkipIf(manager.capabilities[.spaceListing]?.isAvailable != true, "space listing unavailable")
 
+        // Each desktop is listed as a workspace, its windows in it
         let snapshot = try await manager.querySnapshot()
-        XCTAssertEqual(snapshot.spaces.map(\.id), [1, 4])
-        XCTAssertEqual(snapshot.windows(forSpace: 1).map(\.id), [10])
-        XCTAssertEqual(snapshot.windows(forSpace: 4).map(\.id), [11])
-
-        let onSpace4 = try await manager.querySnapshot().windows(forSpace: 4)
-        XCTAssertEqual(onSpace4.map(\.app), ["Xcode"])
-        let onIndexAsID = try await manager.querySnapshot().windows(forSpace: 2)
-        XCTAssertTrue(onIndexAsID.isEmpty, "the position must not be accepted as an ID")
+        XCTAssertEqual(snapshot.spaces.map(\.index), [1, 2])
+        XCTAssertEqual(snapshot.windows(forSpace: snapshot.spaces[0].id).map(\.id), [10])
+        XCTAssertEqual(snapshot.windows(forSpace: snapshot.spaces[1].id).map(\.app), ["Xcode"])
+        XCTAssertTrue(snapshot.windows(forSpace: 2).isEmpty, "the position must not be accepted as an ID")
     }
 
     func testSnapshotReadsWindowServerOncePerCall() async throws {
@@ -303,7 +300,7 @@ final class NativeManagerQueryTests: XCTestCase {
 
         let snapshot = try await manager.querySnapshot()
         XCTAssertEqual(source.displayReads - readsAtStart, 1, "spaces and windows come from a single read")
-        XCTAssertEqual(snapshot.spaces.map(\.id), [1, 4])
+        XCTAssertEqual(snapshot.spaces.count, 2)
         XCTAssertEqual(snapshot.windows.map(\.id), [10])
     }
 
@@ -341,8 +338,8 @@ final class NativeManagerQueryTests: XCTestCase {
         let manager = manager(source)
         try XCTSkipIf(manager.capabilities[.spaceListing]?.isAvailable != true, "space listing unavailable")
 
-        let onSpace4 = try await manager.querySnapshot().windows(forSpace: 4)
-        XCTAssertEqual(onSpace4.map(\.id), [10])
+        let snapshot = try await manager.querySnapshot()
+        XCTAssertEqual(snapshot.windows(forSpace: snapshot.spaces[1].id).map(\.id), [10])
     }
 
     func testFallsBackToPseudoSpaceWhenSymbolsMissing() async throws {
