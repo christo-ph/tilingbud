@@ -143,6 +143,25 @@ final class VirtualSpacesTests: XCTestCase {
         XCTAssertEqual(host.read().listed.map(\.space.stableID), ["DEV", "AWAY-FIRST", "workspace:3"], "the lent identity counts")
     }
 
+    /// Waking up, macOS showed the monitor's desktop for a few seconds on a stand-in display, and a workspace was added
+    /// for it
+    func testTheDisplayShownWhileTheMonitorWakesAddsNoWorkspace() async {
+        make()
+        let before = host.read().listed.map(\.space.id)
+        let all = host.listed
+
+        host.listed = [ListedSpace(space: Space(id: 1, index: 1, label: "", type: .bsp, display: 1, hasFocus: true, isVisible: true),
+                                   displayIdentifier: "WAKING", displayLocalIndex: 1)]
+        XCTAssertEqual(host.read().listed.map(\.space.id), before, "the workspaces stay as they were")
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.placed.isEmpty, "no window moves")
+
+        host.listed = all
+        XCTAssertEqual(host.read().listed.map(\.space.id), before, "and no workspace was added")
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.placed.isEmpty)
+    }
+
     func testTheWindowOfADesktopRemovedInMissionControlWaitsParkedInTheWorkspaceOfItsDesktop() async throws {
         make()
         func named(_ desktop: ListedSpace, _ identity: String) -> ListedSpace {

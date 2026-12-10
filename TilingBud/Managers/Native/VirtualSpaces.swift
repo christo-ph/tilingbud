@@ -154,6 +154,11 @@ final class VirtualSpaces: SpaceProvider {
     // MARK: - Listing
 
     func present(_ listed: [ListedSpace], windows: [Window]) -> (listed: [ListedSpace], windows: [Window]) {
+        // The display macOS shows for a few seconds while the only monitor wakes has no edges, as windows cannot be
+        // placed on it: a listing with it is no picture of the desktops, which come back to their monitor
+        // macos-behavior: stand-in-display-while-monitor-wakes
+        let listed = listed.filter { displayEdges($0.displayIdentifier) != nil }
+        guard !listed.isEmpty else { return (self.listed, []) }
         let before = displays
         displays = Self.displays(in: listed)
         keepFramesOfDisplaysThatWent(from: before)
