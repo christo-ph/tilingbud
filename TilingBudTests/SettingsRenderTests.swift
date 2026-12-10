@@ -208,6 +208,35 @@ final class SettingsRenderTests: XCTestCase {
         XCTAssertGreaterThan(render(layout).fittingSize.height, 0)
     }
 
+    func testChoosingTheSpaceModeWritesItAndTheSectionRendersInBothModes() throws {
+        let configuration = try configuration("")
+        SpaceModeSection.choose(.virtual, in: configuration)
+        XCTAssertEqual(configuration.config.spaces, .virtual)
+        let text = try String(contentsOf: configuration.fileURL, encoding: .utf8)
+        XCTAssertTrue(text.contains("spaces = \"virtual\""), text)
+        for running in SpaceMode.allCases {
+            let section = SpaceModeSection(configuration: configuration, running: running, unused: [(display: "Monitor 27", count: 2)],
+                                           recommended: running)
+            XCTAssertGreaterThan(render(Form { section }).fittingSize.height, 0, running.rawValue)
+        }
+    }
+
+    func testWorkspacesAreRecommendedWhereWindowsReachAnotherSpaceOnlyByDrag() {
+        XCTAssertEqual(SpaceMode.recommended(for: .standard), .virtual, "27.3 and later: macOS refuses the direct move")
+        XCTAssertEqual(SpaceMode.recommended(for: .profile(for: MacOSVersion(major: 27, minor: 2))), .native)
+        XCTAssertEqual(SpaceMode.recommended(for: .profile(for: MacOSVersion(major: 26, minor: 6))), .native)
+    }
+
+    func testUnusedMissionControlSpacesAreNamedByDisplayInTheDisplaysOrder() {
+        let laptop = DisplayFacts(name: "Built-in Retina Display", kind: .builtin, uuid: "b-1", usableSize: CGSize(width: 1512, height: 945),
+                                  pixelWidth: 3024, scale: 2, diagonal: 14)
+        let monitor = DisplayFacts(name: "Monitor 27", kind: .external, uuid: "S-2", usableSize: CGSize(width: 2560, height: 1415),
+                                   pixelWidth: 2560, scale: 1, diagonal: 27)
+        let unused = SpaceModeSection.unused(["S-2": 2, "B-1": 1, "GONE": 3], displays: [laptop, monitor])
+        XCTAssertEqual(unused.map(\.display), ["Built-in Retina Display", "Monitor 27"], "main first; an unknown display is left out")
+        XCTAssertEqual(unused.map(\.count), [1, 2])
+    }
+
     func testTheSidebarGroupsEveryPageButGeneralInTheOrderOfThePages() {
         XCTAssertNil(SettingsPage.general.group, "General stands first, without a header")
         XCTAssertEqual(SettingsPageGroup.appearance.pages, [.menuBar, .controlBar, .borders])

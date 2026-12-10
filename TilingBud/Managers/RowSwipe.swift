@@ -4,7 +4,9 @@
 //  TilingBud
 //
 //  Scrolls the row of the `scroll` space under the pointer: a horizontal swipe with
-//  `[tiling] scroll_swipe_fingers` fingers, or the scroll wheel with `scroll_modifier` held. One event tap for gesture
+//  `[tiling] scroll_swipe_fingers` fingers, or the scroll wheel with `scroll_modifier` held. With workspaces, a
+//  horizontal swipe with the fingers macOS switches spaces with switches the workspace; that swipe still reaches macOS,
+//  which has only the one space to show. One event tap for gesture
 //  and scroll wheel events, only while one of them is switched on; it swallows only the events it scrolls with, so a
 //  swipe with another finger count reaches macOS (the space switch) untouched. Public API, Accessibility only. Nothing
 //  scrolls while Mission Control is open (the layout is paused then).
@@ -19,8 +21,26 @@ final class RowSwipe {
         /// 3 or 4; 0 is off
         var fingers = 0
         var modifier: DragModifier?
+        /// Finger counts whose horizontal swipe switches workspaces: those macOS switches spaces with, while workspaces
+        /// are used; empty otherwise
+        var workspaceFingers: Set<Int> = []
 
-        var isOn: Bool { fingers > 0 || modifier != nil }
+        var isOn: Bool { fingers > 0 || modifier != nil || !workspaceFingers.isEmpty }
+    }
+
+    /// Switches to the next (1) or the previous (-1) workspace
+    var switchWorkspace: (Int) -> Void = { _ in }
+    /// Where the fingers of a workspace swipe started; whether it has switched already (once per swipe)
+    private var workspaceSwipe: (start: CGPoint, switched: Bool)?
+    /// Movement of the fingers' middle, as a share of the trackpad's width, that switches the workspace
+    static let workspaceDistance: CGFloat = 0.1
+
+    /// The workspace a horizontal swipe from `start` to `now` goes to: the next when the fingers moved left (as macOS
+    /// shows the space on the right), the previous when they moved right; nil while it is short or mostly vertical
+    static func workspaceStep(from start: CGPoint, to now: CGPoint) -> Int? {
+        let dx = now.x - start.x, dy = now.y - start.y
+        guard abs(dx) >= workspaceDistance, abs(dx) > abs(dy) else { return nil }
+        return dx < 0 ? 1 : -1
     }
 
     private nonisolated static let gestureType = CGEventType(rawValue: UInt32(NSEvent.EventType.gesture.rawValue))!
@@ -151,8 +171,14 @@ final class RowSwipe {
 
     // macos-behavior: gesture-events-in-event-tap
     private func handleGesture(_ event: CGEvent) -> Bool {
-        guard options.fingers > 0, let gesture = NSEvent(cgEvent: event) else { return false }
+        guard let gesture = NSEvent(cgEvent: event) else { return false }
         let touching = gesture.touches(matching: .touching, in: nil)
+        if options.workspaceFingers.contains(touching.count), touching.count != options.fingers {
+            followWorkspaceSwipe(touching)
+            return false
+        }
+        workspaceSwipe = nil
+        guard options.fingers > 0 else { return false }
         guard touching.count == options.fingers else {
             // Fingers lifted or another count: a swipe ends and comes to rest
             let ended = swipe
@@ -192,6 +218,20 @@ final class RowSwipe {
         swipe = Swipe(spaceID: row.spaceID, motion: RowScrollMotion(offset: row.offset), viewWidth: row.viewWidth,
                       snapOffsets: row.snapOffsets, lastX: start.x)
         return handleGesture(event)
+    }
+
+    /// Switches the workspace once per swipe when the fingers went far enough sideways
+    private func followWorkspaceSwipe(_ touching: Set<NSTouch>) {
+        let middle = CGPoint(x: touching.map(\.normalizedPosition.x).reduce(0, +) / CGFloat(touching.count),
+                             y: touching.map(\.normalizedPosition.y).reduce(0, +) / CGFloat(touching.count))
+        guard let current = workspaceSwipe else {
+            workspaceSwipe = (middle, false)
+            return
+        }
+        guard !current.switched, let step = Self.workspaceStep(from: current.start, to: middle) else { return }
+        workspaceSwipe = (current.start, true)
+        Self.logger.debug("rowSwipe: the swipe switches to the \(step > 0 ? "next" : "previous", privacy: .public) workspace")
+        switchWorkspace(step)
     }
 
     /// Seconds since startup (`CGEvent.timestamp` is in nanoseconds, measured against the uptime)

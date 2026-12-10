@@ -384,6 +384,14 @@ final class AppConfigTests: XCTestCase {
         XCTAssertTrue(AppConfig().mouseFollowsFocus, "on by default")
     }
 
+    func testSpacesAreNativeOrVirtual() {
+        XCTAssertEqual(AppConfig().spaces, .native, "the Mission Control spaces by default")
+        XCTAssertEqual(parse("spaces = \"virtual\"").config.spaces, .virtual)
+        let wrong = parse("spaces = \"own\"")
+        XCTAssertEqual(wrong.config.spaces, .native)
+        XCTAssertEqual(wrong.issues.map(\.message), ["spaces must be \"native\" or \"virtual\""])
+    }
+
     func testWrongValuesAreReportedWithTheirLineAndOthersStillApply() {
         let result = parse("""
         apply_rules_at_launch = "maybe"
@@ -607,6 +615,14 @@ final class AppConfigTests: XCTestCase {
     func testEntriesOfSpacesThatNoLongerExistAreUnused() {
         let config = parse("[[space]]\nid = \"A\"\nname = \"Dev\"\n[[space]]\nid = \"gone\"\nname = \"Old\"\n").config
         XCTAssertEqual(config.unusedSpaceEntries(spaces: [spaceAt(1, id: "A"), spaceAt(2)]).map(\.id), ["gone"])
+    }
+
+    func testEntriesOfTheOtherSpaceModeAreNotUnused() {
+        let entries = "[[space]]\nid = \"gone\"\n[[space]]\nid = \"workspace:1\"\n[[space]]\nid = \"workspace:7\"\n"
+        let native = parse(entries).config
+        XCTAssertEqual(native.unusedSpaceEntries(spaces: [spaceAt(1, id: "A")]).map(\.id), ["gone"])
+        let virtual = parse("spaces = \"virtual\"\n" + entries).config
+        XCTAssertEqual(virtual.unusedSpaceEntries(spaces: [spaceAt(1, id: "workspace:1")]).map(\.id), ["workspace:7"])
     }
 
     func testTheNumberedSpaceFormsOfEarlierVersionsAreUnknown() {

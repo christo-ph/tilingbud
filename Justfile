@@ -152,6 +152,8 @@ live *names: live-tests
         "MOVE|WindowMoveLiveTests|MOVE=1|Activity Monitor|move_live move_electron_live move_app_live"
         "DIVIDER|LiveDividerDragTests|DIVIDER=1|Activity Monitor,Activity Monitor|divider_live"
         "SPACE_EDIT|LiveSpaceEditTests/testLiveCreateAndDestroyASpace|SPACE_EDIT=1||space_edit_live"
+        "VIRTUAL|LiveVirtualSpacesTests|VIRTUAL=1|Activity Monitor,Font Book|virtual_live"
+        "VIRTUAL_WAKE|LiveVirtualSpacesTests/testLiveWorkspacesStayWhenTheMonitorWakes|VIRTUAL_WAKE=1|Activity Monitor|virtual_wake_live"
         "SPACE_TO_DISPLAY|LiveSpaceEditTests/testLiveMoveASpaceToTheOtherDisplayDirectly|SPACE_TO_DISPLAY=1||space_to_display_live"
         "MC|LiveMissionControlProbe/testDumpMissionControlTree,LiveMissionControlProbe/testListActionsOfMissionControlButtons|MC=1||mc_tree mc_actions"
         "OVERLAY|LiveOverlayOrderProbe|OVERLAY=1|Activity Monitor,Font Book|overlay_order"
@@ -184,11 +186,18 @@ live *names: live-tests
         echo "just live, $(date '+%Y-%m-%d %H:%M')"
     } > "$report"
 
-    if ! xcodebuild build-for-testing -scheme {{scheme}} -destination '{{dest}}' > "$log" 2>&1; then
+    # TILINGBUD_PREBUILT: the derived data of a build for testing made elsewhere (a machine without the signing
+    # certificate runs it as it is)
+    derived=()
+    if [ -n "${TILINGBUD_PREBUILT:-}" ]; then
+        derived=(-derivedDataPath "$TILINGBUD_PREBUILT")
+        products="$TILINGBUD_PREBUILT/Build/Products"
+    elif xcodebuild build-for-testing -scheme {{scheme}} -destination '{{dest}}' > "$log" 2>&1; then
+        products=$(ls -d ~/Library/Developer/Xcode/DerivedData/TilingBud-*/Build/Products | head -1)
+    else
         echo "build for testing failed, see $log" | tee -a "$report"
         exit 1
     fi
-    products=$(ls -d ~/Library/Developer/Xcode/DerivedData/TilingBud-*/Build/Products | head -1)
 
     # A running TilingBud arranges the test windows too (its layout and the test's fight over them): it is quit for
     # every test but CLI, which talks to it, and DIVIDER, which drags between the windows it arranges; it is started
@@ -225,7 +234,7 @@ live *names: live-tests
         for variable in $variables; do environment+=("TEST_RUNNER_TILINGBUD_LIVE_$variable"); done
         for file in $reports; do rm -f "/tmp/tilingbud_$file.txt"; done
 
-        env "${environment[@]}" xcodebuild test-without-building -scheme {{scheme}} -destination '{{dest}}' \
+        env "${environment[@]}" xcodebuild test-without-building -scheme {{scheme}} -destination '{{dest}}' ${derived[@]+"${derived[@]}"} \
             -testLanguage en -parallel-testing-enabled NO "${only[@]}" > "$log" 2>&1
         grep -E "^Test Case '.*' (passed|failed|skipped)" "$log" | sed -E "s/^Test Case '-\[TilingBudTests\.//; s/\]'//" | tee -a "$report"
         grep -E "error: -\[|Test skipped" "$log" | sed -E 's/^.*(error|skipped)/  \1/' | tee -a "$report"

@@ -87,6 +87,10 @@ struct SpacesPage: View {
     var placeCount: (Space) -> (taken: Int, all: Int)? = { _ in nil }
     /// The connected displays, main display first; tests pass their own
     var readDisplays: () -> [DisplayFacts] = { DisplayFacts.connected() }
+    /// Whose spaces TilingBud started with
+    var runningSpaceMode: SpaceMode = .native
+    /// Per display (UUID), the Mission Control desktops workspaces leave unused
+    var unusedDesktops: () -> [String: Int] = { [:] }
     /// Read again when the displays change; nil until then
     @State private var changedDisplays: [DisplayFacts]?
 
@@ -103,6 +107,8 @@ struct SpacesPage: View {
     var body: some View {
         Form {
             SettingsPageHeader(page: .spaces)
+            SpaceModeSection(configuration: configuration, running: runningSpaceMode,
+                             unused: SpaceModeSection.unused(unusedDesktops(), displays: changedDisplays ?? readDisplays()))
             spacesSection
             UnpluggedDisplaySection()
             MovingWindowPreviewSection(openShortcuts: { navigation.open(SettingsAnchor.shortcuts) })
@@ -528,15 +534,209 @@ struct NativeSpaceEditingHint: View {
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Open Mission Control") {
-                    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.exposelauncher") {
-                        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-                    }
-                }
+                Button("Open Mission Control", action: openMissionControl)
                 if let retry { Button("Try Again", action: retry) }
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// Whose spaces TilingBud works on (`spaces`): the Mission Control spaces, or workspaces of its own on the one space each
+/// display shows, each a card with a small picture and what the user notices of it. The choice applies at the next start,
+/// so a change offers the restart.
+struct SpaceModeSection: View {
+    @ObservedObject var configuration = ConfigStore.shared
+    /// The mode TilingBud started with
+    let running: SpaceMode
+    /// Displays with Mission Control spaces that workspaces leave unused, main display first
+    let unused: [(display: String, count: Int)]
+    var restart: () -> Void = { PermissionGuidePanel.reopenTilingBud() }
+    /// The mode recommended for this Mac's macOS
+    var recommended = SpaceMode.recommended()
+
+    /// The displays of `counts` (by UUID) with their names, in the order of `displays`
+    static func unused(_ counts: [String: Int], displays: [DisplayFacts]) -> [(display: String, count: Int)] {
+        let byDisplay = Dictionary(counts.map { ($0.key.uppercased(), $0.value) }, uniquingKeysWith: +)
+        return displays.compactMap { display in
+            byDisplay[display.uuid.uppercased()].flatMap { $0 > 0 ? (display.name, $0) : nil }
+        }
+    }
+
+    static func choose(_ mode: SpaceMode, in configuration: ConfigStore) {
+        configuration.setValue(.string(mode.rawValue), forKey: "spaces")
+    }
+
+    var body: some View {
+        Section {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(SpaceMode.allCases, id: \.self) { mode in
+                    SpaceModeCard(mode: mode, isChosen: configuration.config.spaces == mode, isRecommended: recommended == mode) {
+                        Self.choose(mode, in: configuration)
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4)
+            if recommended == .virtual {
+                Text("Recommended on this Mac: this macOS moves a window to another Mission Control space only by a visible drag.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            if configuration.config.spaces != running {
+                HStack {
+                    Label("Takes effect when TilingBud starts again.", systemImage: "info.circle")
+                    Spacer()
+                    Button("Restart TilingBud", action: restart)
+                }
+            }
+            if running == .virtual, !unused.isEmpty {
+                HStack(alignment: .top) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(unused, id: \.display) { entry in
+                                Text("Unused Mission Control spaces on \(entry.display): \(entry.count)")
+                            }
+                            Text("Remove all but the one each display shows in Mission Control; each window goes into the workspace of its space.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                    Spacer()
+                    Button("Open Mission Control", action: openMissionControl)
+                }
+            }
+        } header: {
+            Text("Space Mode")
+        }
+        .settingsAnchor(.spaceMode)
+    }
+}
+
+/// One space mode as a card to choose: a small picture, its name and three things the user notices of it
+private struct SpaceModeCard: View {
+    let mode: SpaceMode
+    let isChosen: Bool
+    let isRecommended: Bool
+    let choose: () -> Void
+
+    private var title: String {
+        switch mode {
+        case .native: String(localized: "Mission Control spaces")
+        case .virtual: String(localized: "TilingBud workspaces")
+        }
+    }
+
+    private var points: [String] {
+        switch mode {
+        case .native:
+            [String(localized: "The spaces of macOS: Mission Control, swiping between desktops"),
+             String(localized: "Switching slides as in macOS"),
+             String(localized: "Moving a window to another space works as far as macOS allows it")]
+        case .virtual:
+            [String(localized: "TilingBud's own, on the one space each display shows"),
+             String(localized: "Switching is instant"),
+             String(localized: "Hidden windows wait at the lower edge of their display; a thin strip stays in view")]
+        }
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        Button(action: choose) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top) {
+                    SpaceModePicture(mode: mode)
+                    Spacer()
+                    Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(isChosen ? Color.accentColor : Color.secondary)
+                }
+                HStack(spacing: 6) {
+                    Text(title).font(.headline)
+                    if isRecommended {
+                        Text("Recommended")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.18)))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(points, id: \.self) { point in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(verbatim: "•")
+                            Text(point).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(shape.fill(Color.primary.opacity(isChosen ? 0.06 : 0.03)))
+            .overlay(shape.strokeBorder(isChosen ? Color.accentColor : Color.primary.opacity(0.12), lineWidth: isChosen ? 2 : 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+}
+
+/// A small picture of a space mode: three desktops side by side, or one display whose hidden windows wait at its lower
+/// edge
+struct SpaceModePicture: View {
+    let mode: SpaceMode
+
+    var body: some View {
+        switch mode {
+        case .native:
+            HStack(spacing: 4) {
+                ForEach(0..<3) { index in
+                    desktop(highlighted: index == 0).frame(width: 30, height: 20)
+                }
+                Image(systemName: "arrow.left.and.right").font(.caption2).foregroundStyle(.secondary)
+            }
+            .frame(height: 44)
+        case .virtual:
+            ZStack(alignment: .bottomTrailing) {
+                desktop(highlighted: true)
+                HStack(spacing: 3) {
+                    window.frame(width: 22, height: 14)
+                    window.frame(width: 22, height: 14)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                // The hidden windows: only their top edge in view at the lower edge of the display
+                HStack(spacing: 2) {
+                    ForEach(0..<3) { _ in Capsule().fill(Color.secondary).frame(width: 8, height: 2) }
+                }
+                .padding(.trailing, 5)
+                .padding(.bottom, 2)
+            }
+            .frame(width: 96, height: 44)
+        }
+    }
+
+    private func desktop(highlighted: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 4, style: .continuous)
+            .fill(highlighted ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
+    }
+
+    private var window: some View {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+            .fill(Color.primary.opacity(0.18))
+    }
+}
+
+/// Opens Mission Control, where macOS adds and removes spaces
+private func openMissionControl() {
+    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.exposelauncher") {
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
     }
 }
 

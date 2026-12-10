@@ -29,6 +29,11 @@ enum ConfigDefaults {
         # display and removes it when the display returns (experimental: it goes through Mission Control).
         stand_in_first_spaces = false
 
+        # "native": the Mission Control spaces. "virtual": workspaces of TilingBud's own on the one space each display
+        # shows; the windows of the workspaces not shown wait at the edge of their display, and a switch is instant.
+        # Takes effect at the next start of TilingBud.
+        spaces = "native"
+
         [tiling]
         # Space between windows (0 to 200 points) and at the screen edges (0 to 1000). outer_gap also takes
         # one value per edge: [top, right, bottom, left], e.g. a wide right edge for widgets. The control bar keeps it to its edge.

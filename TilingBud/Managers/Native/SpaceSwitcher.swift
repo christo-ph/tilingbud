@@ -556,6 +556,27 @@ struct SystemSpaceSwitchDriver: SpaceSwitchDriver {
         SymbolicHotKeys.post(shortcut)
     }
 
+    /// Finder's desktop window that covers a display. Focusing it gives an empty space on another display the focus
+    /// and that display's menu bar. The helper window did not, setting the active menu bar display had no effect, and
+    /// a click on the desktop (yabai's way) pushes every window aside when "Click wallpaper to reveal desktop" is on
+    /// (26.6.2, SIP on, 2026-09-29).
+    // macos-behavior: empty-display-focus-by-desktop-window
+    static func desktopWindow(ofDisplay identifier: String, in source: WindowServerSource) -> (id: Int, pid: Int)? {
+        guard let bounds = bounds(ofDisplay: identifier),
+              let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else { return nil }
+        let desktopLevel = Int(CGWindowLevelForKey(.desktopIconWindow))
+        let finderPid = Int(finder.processIdentifier)
+        for info in source.allWindowInfos() {
+            guard (info[kCGWindowOwnerPID as String] as? Int) == finderPid,
+                  (info[kCGWindowLayer as String] as? Int) == desktopLevel,
+                  let id = info[kCGWindowNumber as String] as? Int,
+                  let frame = (info[kCGWindowBounds as String] as? NSDictionary).flatMap(CGRect.init(dictionaryRepresentation:)),
+                  frame == bounds else { continue }
+            return (id, finderPid)
+        }
+        return nil
+    }
+
     /// Bounds of the display with the given UUID in global coordinates.
     nonisolated static func bounds(ofDisplay identifier: String) -> CGRect? {
         var count: UInt32 = 0

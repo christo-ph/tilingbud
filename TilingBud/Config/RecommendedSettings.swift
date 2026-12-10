@@ -18,6 +18,9 @@ enum RecommendedSettings {
         /// assistant fast
         var isOptIn: Bool { self == .dock }
 
+        /// Workspaces of TilingBud's own (`spaces = "virtual"`): offered only where they are recommended
+        /// (`SpaceMode.recommended`) and Mission Control spaces are in use; TilingBud starts again to use them
+        case spaces
         /// Caps Lock as Control, tapped alone Escape
         case keyboard
         /// A window moves from anywhere inside it with Option held
@@ -34,8 +37,14 @@ enum RecommendedSettings {
         case rules
     }
 
-    /// The groups "Use Recommended" writes and the overview lists: every group but the ones the user turns on alone
-    static var recommended: Set<Group> { Set(Group.allCases.filter { !$0.isOptIn }) }
+    /// The groups the assistant offers: the space mode only where workspaces are recommended
+    static func offered(workspacesRecommended: Bool) -> [Group] {
+        Group.allCases.filter { $0 != .spaces || workspacesRecommended }
+    }
+
+    /// The groups "Use Recommended" writes and the overview lists: every offered group but the ones the user turns on
+    /// alone
+    static func recommended(among groups: [Group]) -> Set<Group> { Set(groups.filter { !$0.isOptIn }) }
 
     /// One change of the file
     enum Edit: Equatable {
@@ -74,6 +83,8 @@ enum RecommendedSettings {
 
     static func edits(_ group: Group, in context: Context) -> [Edit] {
         switch group {
+        case .spaces:
+            return [.value(.string(SpaceMode.virtual.rawValue), key: "spaces", table: "")]
         case .keyboard:
             return [.value(.bool(true), key: "caps_lock_control_escape", table: "keyboard")]
         case .mouse:
