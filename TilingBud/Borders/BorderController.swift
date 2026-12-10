@@ -443,9 +443,12 @@ final class WindowBorderOverlay: NSWindow, BorderOverlay {
     private let line = CAShapeLayer()
     private let api: SkyLightAPI
     private var space: BorderSpace?
+    /// Whether the window's space is a Mission Control space to put the border on; workspaces share the shown one
+    private let movesToSpaces: Bool
 
-    init(api: SkyLightAPI = .system) {
+    init(api: SkyLightAPI = .system, movesToSpaces: Bool = true) {
         self.api = api
+        self.movesToSpaces = movesToSpaces
         super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         isOpaque = false
         backgroundColor = .clear
@@ -523,7 +526,7 @@ final class WindowBorderOverlay: NSWindow, BorderOverlay {
     /// (other display, window moved while its border existed). Without the function it stays on
     /// the space it joined.
     private func moveToSpace() {
-        guard isVisible, case .one(let spaceID) = space else { return }
+        guard isVisible, movesToSpaces, case .one(let spaceID) = space else { return }
         api.moveOwnWindows([windowNumber], toSpace: spaceID)
     }
 
@@ -549,5 +552,7 @@ final class WindowBorderOverlay: NSWindow, BorderOverlay {
 
 @MainActor
 struct WindowBorderOverlayFactory: BorderOverlayFactory {
-    func makeOverlay() -> BorderOverlay { WindowBorderOverlay() }
+    /// False with workspaces, whose space IDs are no Mission Control spaces
+    var movesToSpaces = true
+    func makeOverlay() -> BorderOverlay { WindowBorderOverlay(movesToSpaces: movesToSpaces) }
 }

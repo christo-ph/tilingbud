@@ -301,7 +301,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Window borders follow the shared data and the configuration
-        let borders = BorderController(factory: WindowBorderOverlayFactory(), watchWindows: { ids in
+        let borders = BorderController(factory: WindowBorderOverlayFactory(movesToSpaces: tilingManager?.spaceMode != .virtual), watchWindows: { ids in
             ConnectionEventHub.shared.watchWindows(ids, api: .system)
         }, follower: .system)
         ConnectionEventHub.shared.setMoveHandler { windowID in BorderFollower.system.windowMoved(windowID) }
@@ -455,6 +455,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
            },
            area: { [weak native] space in native?.usableArea(ofSpace: space.id) })
         controlBar.config = { space in displays.config(forDisplay: space.displayIdentifier).controlBar }
+        controlBar.spacesSlide = tilingManager?.spaceMode != .virtual
         controlBar.focusMark = { space in
             let borders = displays.config(forDisplay: space.displayIdentifier).borders
             return ControlBarFocusMark(color: borders.focusedColor.colors.topLeft.nsColor.cgColor, borderWidth: borders.width)

@@ -69,6 +69,10 @@ final class ControlBarController {
     private let makeTrigger: (@escaping (Bool) -> Void) -> ControlBarTrigger
     private let moveToSpace: (Int, Int) -> Void
     private let spaceOfWindow: (Int) -> Int?
+    /// Each space is a Mission Control space of its own, which macOS slides in and out: a bar is put on its space and
+    /// stays there while the space is hidden. Workspaces share the one space each display shows, so there only the bar
+    /// of the shown workspace is kept and no bar is put on a space.
+    var spacesSlide = true
     private let primaryDisplayHeight: () -> CGFloat
     /// The windows on screen, front to back, without TilingBud's own
     private let onScreen: () -> [CoveredWindows.Listed]
@@ -208,7 +212,7 @@ final class ControlBarController {
             lastShow[space.id] = config.show
             guard space.isVisible else {
                 // A hidden space keeps its bar so it slides in with its space
-                if panels[space.id] != nil { wanted.insert(space.id) }
+                if spacesSlide, panels[space.id] != nil { wanted.insert(space.id) }
                 continue
             }
             guard let state = states[space.id], let area = area(space) else { continue }
@@ -243,7 +247,7 @@ final class ControlBarController {
             panel.show(model, spaceIndex: space.index, frame: Self.cocoaFrame(model.frame, primaryDisplayHeight: primaryDisplayHeight()))
             // A bar joins the shown space when it is ordered in, and follows the active space when TilingBud becomes
             // active (the helper window jump does that): put it back each time
-            if spaceOfWindow(panel.windowNumber) != space.id {
+            if spacesSlide, spaceOfWindow(panel.windowNumber) != space.id {
                 moveToSpace(panel.windowNumber, space.id)
             }
         }
