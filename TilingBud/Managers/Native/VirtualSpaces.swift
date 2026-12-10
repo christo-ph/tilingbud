@@ -67,6 +67,15 @@ final class VirtualSpaces: SpaceProvider {
     private var displays: [WorkspaceDisplay] = []
     /// The workspaces of the last listing
     private var listed: [ListedSpace] = []
+    /// Per display, the Mission Control desktop its workspaces live on: the one it shows, or while a full-screen space
+    /// covers it, the one it showed before
+    private var workspaceDesktops: [String: Int] = [:]
+    /// Displays whose desktop a full-screen space covers
+    private var coveredDisplays: Set<String> = []
+    /// Windows a listing left out, with their workspace and kept frame: macOS leaves a window out while it goes into
+    /// full screen, and it comes back with the same ID. Window IDs are not used again while the user is logged in, so the
+    /// entries of closed windows stay, a few bytes each.
+    private var leftOut: [Int: (workspace: Int, kept: CGRect?)] = [:]
     /// Mission Control is open: windows are neither parked nor put back meanwhile, as removing a desktop there moves its
     /// windows onto another one; once it closes, the frames are matched
     var missionControlIsOpen = false {
@@ -148,27 +157,46 @@ final class VirtualSpaces: SpaceProvider {
         let before = displays
         displays = Self.displays(in: listed)
         keepFramesOfDisplaysThatWent(from: before)
-        // The desktop each display shows; windows on the other Mission Control spaces are left alone
-        let shownDesktops = Dictionary(listed.filter { $0.space.isVisible && $0.displayLocalIndex != nil }
-            .map { ($0.space.id, $0.displayIdentifier) }, uniquingKeysWith: { first, _ in first })
+        // The desktop of each display's workspaces; windows on the other Mission Control spaces are left alone
+        let desktops = listed.filter { $0.displayLocalIndex != nil }
+        for desktop in desktops where desktop.space.isVisible { workspaceDesktops[desktop.displayIdentifier] = desktop.space.id }
+        workspaceDesktops = workspaceDesktops.filter { display, id in
+            desktops.contains { $0.displayIdentifier == display && $0.space.id == id }
+        }
+        coveredDisplays = Set(workspaceDesktops.keys.filter { display in
+            !desktops.contains { $0.displayIdentifier == display && $0.space.isVisible }
+        })
+        let shownDesktops = Dictionary(workspaceDesktops.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
         let own = windows.filter { shownDesktops[$0.space] != nil }
         // Workspaces use one desktop per display, also while a full-screen space covers it
-        unusedDesktops = Dictionary(grouping: listed.filter { $0.displayLocalIndex != nil }, by: \.displayIdentifier)
+        unusedDesktops = Dictionary(grouping: desktops, by: \.displayIdentifier)
             .mapValues { $0.count - 1 }.filter { $0.value > 0 }
         if !restoredFromMemory {
             restoredFromMemory = true
             store = memory.state.restored(for: own.map(Self.remembered))
         }
         store.takeOver(displays.map { display in
-            let desktops = listed.filter { $0.displayIdentifier == display.identifier && $0.displayLocalIndex != nil }
+            let onDisplay = desktops.filter { $0.displayIdentifier == display.identifier }
                 .sorted { ($0.displayLocalIndex ?? 0) < ($1.displayLocalIndex ?? 0) }
             let identity = { (desktop: ListedSpace) in desktop.space.stableID.map { self.lentIdentities[$0] ?? $0 } }
-            return (display: display.identifier, identities: desktops.compactMap(identity),
-                    shown: desktops.first(where: \.space.isVisible).flatMap(identity))
+            return (display: display.identifier, identities: onDisplay.compactMap(identity),
+                    shown: onDisplay.first { $0.space.id == self.workspaceDesktops[display.identifier] }.flatMap(identity))
         })
         store.adopt(lentIdentities)
         store.settle(displays: displays)
-        store.keepOnly(windows: Set(windows.map(\.id)))
+        let listedIDs = Set(windows.map(\.id))
+        for (id, workspace) in store.membership where !listedIDs.contains(id) {
+            leftOut[id] = (workspace, store.keptFrames[id])
+        }
+        store.keepOnly(windows: listedIDs)
+        // A window back in the listing returns to its workspace
+        // macos-behavior: window-list-misses-windows
+        for window in windows where store.workspace(ofWindow: window.id) == nil {
+            guard let left = leftOut.removeValue(forKey: window.id),
+                  store.workspaces.contains(where: { $0.id == left.workspace }) else { continue }
+            store.assign(window.id, to: left.workspace)
+            store.keptFrames[window.id] = left.kept
+        }
         // A window on another desktop belongs to the workspace that took that desktop over: when the user removes that
         // desktop in Mission Control and macOS moves the window onto the one shown, it is in that workspace
         let identities = Dictionary(listed.compactMap { entry in entry.space.stableID.map { (entry.space.id, $0) } },
@@ -253,6 +281,15 @@ final class VirtualSpaces: SpaceProvider {
                     _ = await self?.host?.currentSnapshot()
                 }
             }
+            return nil
+        }
+        // An app activated from outside (the Dock, ⌘Tab) puts its last window in front, which waits in another
+        // workspace; while it has a window in the workspace its display shows, that one takes the focus instead
+        if let display = store.display(of: workspace, among: displays), let shown = store.shown[display],
+           let here = windows.first(where: { $0.pid == focused.pid && $0.id != focused.id && $0.state == .shown
+                                              && store.workspace(ofWindow: $0.id) == shown }) {
+            focusLeftBehind = focused.id
+            enqueue { self.focus((id: here.id, pid: here.pid)) }
             return nil
         }
         return (focused, workspace)
@@ -441,10 +478,13 @@ final class VirtualSpaces: SpaceProvider {
             onSpaceSwitchStarting?(spaceID, focusTarget?.id)
             defer { onSpaceSwitchEnded?() }
             await matchFrames(checkingReparks: false)
-        } else if window == nil, displays.first(where: { $0.identifier == display })?.hasFocus == true {
+        } else if window == nil, displays.first(where: { $0.identifier == display })?.hasFocus == true,
+                  !coveredDisplays.contains(display) {
             return   // shown already where the focus is
         }
         guard let target = focusTarget ?? desktopWindow(display) else { return }
+        // Focusing a window of the desktop brings the desktop forward over a full-screen space that covers it
+        // macos-behavior: window-focus-shows-space
         focus(target)
     }
 

@@ -921,10 +921,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Windows of `scroll` spaces parked at the screen edge are put in view before TilingBud quits
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let rowsOutOfView = layoutManager.map { !$0.framesInView().isEmpty } ?? false
-        guard rowsOutOfView || tilingManager?.hasParkedWindows == true else { return .terminateNow }
+        // Opening again, the next start takes over the parked windows from the workspaces' memory: they stay parked
+        let putsBackWorkspaces = tilingManager?.hasParkedWindows == true && !PermissionGuidePanel.isReopening
+        guard rowsOutOfView || putsBackWorkspaces else { return .terminateNow }
         Task {
             // The windows of workspaces not shown first: a parked column of a row comes back to its place in the row
-            await tilingManager?.putWindowsBack()
+            if putsBackWorkspaces { await tilingManager?.putWindowsBack() }
             await layoutManager?.putInView()
             sender.reply(toApplicationShouldTerminate: true)
         }

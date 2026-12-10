@@ -336,6 +336,25 @@ final class VirtualSpacesTests: XCTestCase {
         XCTAssertEqual(host.frame(of: 98)?.minX, -399, "Finder's window stays parked")
     }
 
+    /// Clicking an app in the Dock brought the workspace of its last window up, although it had a window where the user was
+    func testAnAppActivatedFromOutsideWithAWindowInTheShownWorkspaceStays() async throws {
+        make()
+        spaces.placementEcho = .zero
+        host.read()
+        let other = try await spaces.createSpace(onDisplay: 1)
+        host.windows = host.windows.map { $0.id == 12 ? Window(id: 12, pid: 100, app: "Notes", title: "Window 12", space: 1,
+                                                                frame: $0.frame, hasFocus: false, state: .shown, isSticky: false) : $0 }
+        _ = try await spaces.move(windowIDs: [12], toSpace: other, follow: false)
+        host.read()
+        await letTheListingMatchFrames()
+
+        focus(12)     // the app's last window, parked in the other workspace
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.read().listed.contains { $0.space.id == first && $0.space.isVisible }, "the shown workspace stays")
+        XCTAssertEqual(focuser.focused.last, 10, "the app's window in the shown workspace gets the focus")
+    }
+
     /// Closing a Safari window brought another workspace up: Safari focused its next window, which was parked there
     func testAnAppFocusingItsNextWindowAfterOneClosedKeepsTheShownWorkspace() async throws {
         make()
@@ -382,7 +401,8 @@ final class VirtualSpacesTests: XCTestCase {
                                    displayIdentifier: "MAIN", displayLocalIndex: nil),
                        desktop(5, display: 2, identifier: "SIDE", shown: true)]
         host.windows[0] = window(10, space: 9)
-        XCTAssertEqual(host.read().windows.map(\.id), [11], "the main display shows no workspace's window")
+        XCTAssertEqual(host.read().windows.map(\.id), [12, 11], "window 12 stays in its workspace behind the full-screen space")
+        XCTAssertEqual(host.presented.windows.first?.space, first)
         XCTAssertEqual(host.presented.listed.map(\.space.id), [first, side], "the workspaces stay")
         XCTAssertEqual(spaces.unusedDesktops, ["MAIN": 1], "a full-screen space covers the used desktop, it does not free it")
 
@@ -391,6 +411,55 @@ final class VirtualSpacesTests: XCTestCase {
         host.windows[0] = window(10, space: 1)
         XCTAssertEqual(host.read().windows.first { $0.id == 10 }?.space, first, "back in its workspace")
         XCTAssertTrue(host.placed.isEmpty)
+    }
+
+    /// A Safari window came back from full screen in the workspace shown then: macOS had left it out of a listing on
+    /// its way into full screen
+    func testAWindowLeftOutOfAListingOnItsWayIntoFullScreenComesBackToItsWorkspace() async throws {
+        make()
+        host.read()
+        let other = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [12], toSpace: other, follow: true)
+        host.read()
+        await letTheListingMatchFrames()
+        let parked = host.frame(of: 10)
+
+        let leaving = host.windows.remove(at: 0)   // window 10 is missing from one listing
+        host.read()
+        host.windows.insert(leaving, at: 0)
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertEqual(host.presentedWindow(10)?.space, first, "still in its own workspace")
+        XCTAssertEqual(host.frame(of: 10), parked, "and still parked")
+
+        try await spaces.switchToSpace(index: index(of: first))
+        XCTAssertEqual(host.frame(of: 10), CGRect(x: 100, y: 100, width: 400, height: 300), "back where it was")
+    }
+
+    /// After a window went into full screen, switching workspaces did nothing: the listing had no window left
+    func testSwitchingWhileAFullScreenSpaceCoversTheDesktopShowsTheWorkspaceThere() async throws {
+        make()
+        host.read()
+        let other = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [12], toSpace: other, follow: false)
+        host.read()
+        await letTheListingMatchFrames()
+        // Window 30's app goes into full screen on the main display
+        host.listed = [desktop(1, display: 1, identifier: "MAIN", shown: false),
+                       desktop(2, display: 1, identifier: "MAIN", shown: false),
+                       ListedSpace(space: Space(id: 9, index: 3, label: "", type: .fullscreen, display: 1, hasFocus: true, isVisible: true),
+                                   displayIdentifier: "MAIN", displayLocalIndex: nil),
+                       desktop(5, display: 2, identifier: "SIDE", shown: true)]
+        host.windows[2] = window(30, space: 9)
+        host.read()
+
+        try await spaces.switchToSpace(index: index(of: other))
+        XCTAssertEqual(host.frame(of: 12), CGRect(x: 500, y: 100, width: 400, height: 300), "window 12 back on the desktop")
+        XCTAssertEqual(host.frame(of: 10)?.minX, -399, "window 10 parked")
+        XCTAssertEqual(focuser.focused.last, 12, "its focus brings the desktop forward")
+
+        try await spaces.switchToSpace(index: index(of: other))
+        XCTAssertEqual(focuser.focused.suffix(2), [12, 12], "the workspace shown behind the full-screen space comes forward too")
     }
 
     func testWorkspacesOfAnUnpluggedDisplayWaitParkedOnTheMainDisplayAndGoBackWhereTheyWere() async throws {

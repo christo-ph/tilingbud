@@ -89,8 +89,12 @@ final class PermissionGuidePanel {
         return settings != nil
     }
 
-    /// Quits TilingBud and opens it again once it has ended, so a new Screen Recording grant applies
+    /// TilingBud quits to open again: windows parked for workspaces stay parked, the next start takes them over
+    private(set) static var isReopening = false
+
+    /// Quits TilingBud and opens it again once it has ended, so a new Screen Recording grant or space mode applies
     static func reopenTilingBud() {
+        isReopening = true
         let pid = ProcessInfo.processInfo.processIdentifier
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
