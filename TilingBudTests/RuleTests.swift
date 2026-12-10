@@ -301,7 +301,7 @@ final class RuleEngineTests: XCTestCase {
         XCTAssertFalse(policy.isFloating(window(2, app: "Editor"), attributes: standard))
     }
 
-    private func makeEngine(_ manager: RuleManager, rules: [WindowRule], launchDate: @escaping (Int) -> Date? = { _ in .distantPast }) -> RuleEngine {
+    private func makeEngine(_ manager: RuleManager, rules: [WindowRule], launchDate: @escaping (Int) -> Date? = { _ in Date() }) -> RuleEngine {
         manager.snapshot = SpaceSnapshot(spaces: [space(1), space(2), space(3)], windows: [])
         let engine = RuleEngine(manager: manager, store: SpaceStore(manager: manager, windowExists: { _ in false }), bundleID: { _ in nil },
                                 launchDate: launchDate)
@@ -452,6 +452,16 @@ final class RuleEngineTests: XCTestCase {
         let engine = makeEngine(manager, rules: [], launchDate: { _ in Date().addingTimeInterval(RuleEngine.restoreWindow + 60) })
         engine.spaceWaitingForWindow = { _ in .init(space: 2, source: .remembered) }
         await engine.handle(snapshot([window(7, app: "Chrome")]))
+        XCTAssertTrue(manager.moves.isEmpty)
+    }
+
+    /// After TilingBud alone started again a terminal went to another space that remembered a terminal of its title:
+    /// iTerm had run for hours, its windows were where they belonged
+    func testAnAppThatRanLongBeforeTilingBudStartedKeepsItsWindowsWhereTheyAre() async {
+        let manager = RuleManager()
+        let engine = makeEngine(manager, rules: [], launchDate: { _ in Date().addingTimeInterval(-RuleEngine.restoreWindow - 3600) })
+        engine.spaceWaitingForWindow = { _ in .init(space: 2, source: .remembered) }
+        await engine.handle(snapshot([window(7, app: "iTerm")]))
         XCTAssertTrue(manager.moves.isEmpty)
     }
 
