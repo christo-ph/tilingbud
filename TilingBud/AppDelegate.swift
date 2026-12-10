@@ -383,6 +383,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Launched while the screen is locked or the displays sleep: nothing is arranged until the Mac is back
         if activityGate.isAway { activityChanged() }
         rowSwipe = RowSwipe(layout: layout) { [weak native] status in native?.recordRowSwipe(status) }
+        rowSwipe?.switchWorkspace = { [weak self] step in self?.runShowingFailure(.focusSpace(step > 0 ? .next : .prev), from: "swipe") }
         ruleEngine?.spaceKeeping = { name, snapshot in
             snapshot.spaces.first { configuration.config.keptLayout(of: $0) == name }
         }
@@ -882,7 +883,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         controlBarController?.refresh()
         pointerFollower.isEnabled = config.mouseFollowsFocus
         focusFollowsMouse?.mode = config.focusFollowsMouse
-        rowSwipe?.options = RowSwipe.Options(fingers: config.scrollSwipeFingers, modifier: config.scrollModifier)
+        rowSwipe?.options = RowSwipe.Options(fingers: config.scrollSwipeFingers, modifier: config.scrollModifier,
+                                             workspaceFingers: tilingManager?.spaceMode == .virtual ? TrackpadGestures.spaceSwitchFingers : [])
         tilingManager.pointerFollowsFocus = config.mouseFollowsFocus
         borderController?.redrawAll()
         render(store.snapshot)
