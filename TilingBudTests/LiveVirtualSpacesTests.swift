@@ -152,6 +152,55 @@ final class LiveVirtualSpacesTests: XCTestCase {
         XCTAssertTrue(notBack.isEmpty, report)
     }
 
+    /// Opt in with TEST_RUNNER_TILINGBUD_LIVE_VIRTUAL=1: TilingBud ends without putting its windows back (a crash), and
+    /// the next start finds the parked window in its workspace from the memory, still parked, and brings it back where
+    /// it was when its workspace is shown
+    func testLiveWorkspacesComeBackAfterACrash() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TILINGBUD_LIVE_VIRTUAL"] == "1", "opt in with TEST_RUNNER_TILINGBUD_LIVE_VIRTUAL=1")
+        try XCTSkipUnless(AXIsProcessTrusted(), "no Accessibility access")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("tilingbud_live_crash_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let crashed = NativeManager(spaceMode: .virtual, workspaceMemory: WorkspaceMemory(file: file))
+        try XCTSkipIf(crashed.capabilities[.spaceListing]?.isAvailable != true, "space listing unavailable")
+
+        func snapshot(_ manager: NativeManager) async throws -> SpaceSnapshot {
+            try await Task.sleep(for: .milliseconds(200))
+            return try await manager.querySnapshot()
+        }
+        let start = try await snapshot(crashed)
+        let main = try XCTUnwrap(start.spaces.first { $0.display == 1 && $0.isVisible }, "no workspace on the main display")
+        let monitorPid = try XCTUnwrap(Self.newestInstance(of: "Activity Monitor"), "Activity Monitor is not running")
+        let monitor = try XCTUnwrap(start.windows.first { $0.pid == monitorPid && $0.space == main.id }, "no Activity Monitor window on the main display")
+        let edges = ScreenGeometry.edges(forDisplayIdentifier: main.displayIdentifier ?? "")
+
+        let workspace = try await crashed.createSpace(onDisplay: 1)
+        try await crashed.moveWindow(id: monitor.id, toSpace: workspace)
+        try await Task.sleep(for: .milliseconds(600))
+        // The crash: nothing puts the window back; a new start reads the memory the first one left
+        let started = NativeManager(spaceMode: .virtual, workspaceMemory: WorkspaceMemory(file: file))
+        var now = try await snapshot(started)
+        let found = now.windows.first { $0.id == monitor.id }
+        let inItsWorkspace = found?.space == workspace
+        let stillParked = found.flatMap { window in edges.map { WorkspaceParking.isParked(window.cgFrame, edges: $0) } } ?? false
+        try await started.switchToSpace(index: try XCTUnwrap(now.spaces.first { $0.id == workspace }?.index))
+        now = try await snapshot(started)
+        let backWhereItWas = Self.isNear(now.windows.first { $0.id == monitor.id }?.cgFrame, monitor.cgFrame)
+
+        try await started.switchToSpace(index: try XCTUnwrap(now.spaces.first { $0.id == main.id }?.index))
+        try await started.destroySpace(id: workspace)
+        await started.putWindowsBack()
+        try await Task.sleep(for: .milliseconds(600))
+        now = try await snapshot(started)
+        let report = ["after the crash: Activity Monitor in its workspace: \(inItsWorkspace), still parked: \(stillParked), "
+                      + "back where it was when shown: \(backWhereItWas)",
+                      "at the end: Activity Monitor where it started: \(Self.isNear(now.windows.first { $0.id == monitor.id }?.cgFrame, monitor.cgFrame))"]
+            .joined(separator: "\n")
+        try LiveReport.write(report, to: "/tmp/tilingbud_virtual_crash_live.txt")
+        XCTAssertTrue(inItsWorkspace, report)
+        XCTAssertTrue(stillParked, report)
+        XCTAssertTrue(backWhereItWas, report)
+    }
+
     /// Whether macOS shows the display it puts up while the only monitor wakes
     // macos-behavior: stand-in-display-while-monitor-wakes
     private static func standInShown() -> Bool {
