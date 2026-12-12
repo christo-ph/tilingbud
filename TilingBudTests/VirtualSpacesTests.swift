@@ -101,10 +101,14 @@ final class VirtualSpacesTests: XCTestCase {
             promptForAccessibility: {}, promptForScreenRecording: {}, resetAccessibilityEntry: { true }))
         focusHistory = SpaceFocusHistory()
         spaces = VirtualSpaces(focuser: focuser, focusHistory: focusHistory, permissions: granted, memory: memory ?? WorkspaceMemory(file: nil),
-                               displayEdges: edges, desktopWindow: { $0 == "MAIN" ? (id: 99, pid: 990) : nil })
+                               displayEdges: edges, desktopWindow: { $0 == "MAIN" ? (id: 99, pid: 990) : nil },
+                               pressTarget: { [unowned self] _ in self.press })
         spaces.host = host
         host.spaces = spaces
     }
+
+    /// What the left mouse button went down on a moment ago
+    private var press: PressTarget?
 
     /// Lets the frame matching that a listing started run
     private func letTheListingMatchFrames() async {
@@ -353,6 +357,55 @@ final class VirtualSpacesTests: XCTestCase {
         await letTheListingMatchFrames()
         XCTAssertTrue(host.read().listed.contains { $0.space.id == empty && $0.space.isVisible }, "the empty workspace stays shown")
         XCTAssertEqual(host.frame(of: 98)?.minX, -399, "Finder's window stays parked")
+    }
+
+    /// Pulling a window out of its parked strip brought its workspace up: the press focused it, which counted as a focus
+    /// from outside. Grabbed at its strip it joins the shown workspace.
+    func testAParkedWindowGrabbedAtItsStripJoinsTheShownWorkspace() async throws {
+        make()
+        spaces.placementEcho = .zero
+        host.read()
+        let other = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [12], toSpace: other, follow: false)
+        host.read()
+        await letTheListingMatchFrames()
+
+        press = .window(12)    // its strip
+        focus(12)     // which the press focuses
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.read().listed.contains { $0.space.id == first && $0.space.isVisible }, "the shown workspace stays")
+        XCTAssertEqual(host.read().windows.first { $0.id == 12 }?.space, first, "the window is in the shown workspace")
+        XCTAssertGreaterThanOrEqual(host.frame(of: 12)?.minX ?? -1, 0, "and in view")
+    }
+
+    /// A press on the desktop brought the workspace with Finder's last window up: it activated Finder, which put that
+    /// window in front. Finder clicked in the Dock still brings it.
+    func testAPressOnTheDesktopKeepsTheShownWorkspaceAndTheDockStillBringsFinder() async throws {
+        make()
+        spaces.placementEcho = .zero
+        host.windows.append(Window(id: 98, pid: 990, app: "Finder", title: "Downloads", space: 1,
+                                   frame: Window.WindowFrame(x: 300, y: 100, w: 400, h: 300), hasFocus: false, state: .shown, isSticky: false))
+        host.read()
+        let other = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [98], toSpace: other, follow: false)
+        host.read()
+        await letTheListingMatchFrames()
+
+        press = .app(pid: 990)  // the desktop, Finder's
+        focus(98)
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.read().listed.contains { $0.space.id == first && $0.space.isVisible }, "the shown workspace stays")
+        XCTAssertEqual(host.frame(of: 98)?.minX, -399, "Finder's window stays parked")
+
+        focus(10)
+        host.read()
+        press = .window(500)    // the Dock
+        focus(98)
+        host.read()
+        await letTheListingMatchFrames()
+        XCTAssertTrue(host.read().listed.contains { $0.space.id == other && $0.space.isVisible }, "its workspace comes")
     }
 
     /// Clicking an app in the Dock brought the workspace of its last window up, although it had a window where the user was

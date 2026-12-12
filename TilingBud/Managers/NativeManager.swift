@@ -219,10 +219,36 @@ internal class NativeManager: TilingManagerProtocol {
             spaces = VirtualSpaces(
                 focuser: focuser, focusHistory: focusHistory, permissions: permissions, memory: workspaceMemory ?? WorkspaceMemory(file: nil),
                 displayEdges: displayEdges ?? { ScreenGeometry.edges(forDisplayIdentifier: $0) },
-                desktopWindow: { SystemSpaceSwitchDriver.desktopWindow(ofDisplay: $0, in: source) })
+                desktopWindow: { SystemSpaceSwitchDriver.desktopWindow(ofDisplay: $0, in: source) },
+                isMouseDown: { NSEvent.pressedMouseButtons & 1 != 0 },
+                pressTarget: { [api] focusedPid in Self.pressTarget(askingApp: focusedPid, api: api) })
         }
         spaces.host = self
         NativeCapabilities.logStatus(capabilities, api: api, profile: versionProfile)
+    }
+
+    /// What a press of the left mouse button a moment ago reached, read when the focus moves: from the window server
+    /// (time since the last press, the pointer) and Accessibility (where a click at the pointer goes), not from the
+    /// order in which TilingBud's own mouse events and the focus report arrive
+    ///
+    /// - Parameter pid: The app that took the focus, asked what it has at the pointer when nothing answers there or a
+    ///   window of a process without Dock icon or menu covers it
+    private static func pressTarget(askingApp pid: Int, api: SkyLightAPI) -> PressTarget? {
+        let since = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)
+        guard since < VirtualSpaces.ownFocusEcho / .seconds(1), let point = CGEvent(source: nil)?.location else { return nil }
+        guard !FocusFollowsMouse.ownWindowTakesPointer() else {
+            pressLogger.info("press \(since, format: .fixed(precision: 2), privacy: .public) s ago: a TilingBud window is under the pointer")
+            return nil
+        }
+        // macos-behavior: cursor-indicator-at-pointer
+        let reached = AXWindowAccess.clickTarget(at: point, api: api).flatMap { target in
+            NSRunningApplication(processIdentifier: pid_t(target.pid))?.activationPolicy == .prohibited ? nil : target
+        }
+        guard let target = reached ?? AXWindowAccess.clickTarget(at: point, inApp: pid, api: api) else {
+            pressLogger.info("press \(since, format: .fixed(precision: 2), privacy: .public) s ago at (\(Int(point.x), privacy: .public), \(Int(point.y), privacy: .public)): Accessibility tells nothing there")
+            return nil
+        }
+        return target.windowID.map(PressTarget.window) ?? .app(pid: target.pid)
     }
 
     /// The single pseudo space that all windows are reported on.
@@ -408,6 +434,7 @@ internal class NativeManager: TilingManagerProtocol {
     }
 
     private static let capabilityLogger = Logger(subsystem: "com.quantor.TilingBud", category: "capabilities")
+    private static let pressLogger = Logger(subsystem: "com.quantor.TilingBud", category: "workspaces")
 
     /// Needs of the fixed features plus those of moving windows between spaces
     var requirementNeeds: [SystemRequirements.Need] {

@@ -267,6 +267,24 @@ nonisolated enum AXWindowAccess {
         return roles
     }
 
+    /// The app and window a click at a point (top-left origin) reaches, as Accessibility routes it; no window for an
+    /// element outside any (Finder's desktop). Nil when Accessibility is not granted or no app answers within the
+    /// messaging timeout; the caller makes sure no window of this process takes the click (calls to it can hang).
+    ///
+    /// - Parameter pid: The app to ask what it has at the point, whatever covers it; nil asks where the click goes
+    static func clickTarget(at point: CGPoint, inApp pid: Int? = nil, api: SkyLightAPI) -> (pid: Int, windowID: Int?)? {
+        guard AXIsProcessTrusted(), pid != Int(ProcessInfo.processInfo.processIdentifier),
+              let getWindow = api.axUIElementGetWindow else { return nil }
+        let asked = pid.map { AXUIElementCreateApplication(pid_t($0)) } ?? AXUIElementCreateSystemWide()
+        var hit: AXUIElement?
+        var pid: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(asked, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, AXUIElementGetPid(hit, &pid) == .success else { return nil }
+        var id: UInt32 = 0
+        // Any element inside a window answers with the window's ID (`ax-window-id-of-menu-bar`)
+        return (Int(pid), getWindow(hit, &id) == .success && id != 0 ? Int(id) : nil)
+    }
+
     /// ID of the app's focused window, nil if it has none or it cannot be read.
     ///
     /// - Parameter timeout: Longest wait for the app, in seconds; nil keeps the process default

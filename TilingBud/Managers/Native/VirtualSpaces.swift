@@ -14,6 +14,13 @@ import CoreGraphics
 import Foundation
 import os
 
+/// What a press of the left mouse button reached
+enum PressTarget: Equatable {
+    case window(Int)
+    /// An element of the app outside any window: Finder's desktop
+    case app(pid: Int)
+}
+
 /// Where the windows of a workspace that is not shown wait
 nonisolated enum WorkspaceParking {
     /// What stays in view of a parked window: 1 pt at the side, 32 pt at the bottom, as the `scroll` layout parks its
@@ -120,7 +127,7 @@ final class VirtualSpaces: SpaceProvider {
     /// The app TilingBud gave the focus last, and when: an app activated that way may put one of its own windows in
     /// front (Finder its last window when its desktop is focused), which is no focus from outside
     private var ownFocus: (pid: Int, at: ContinuousClock.Instant)?
-    /// How long an app TilingBud focused may still move the focus to one of its windows
+    /// How long an app TilingBud focused, or a press, may still move the focus to one of its windows
     static let ownFocusEcho: Duration = .milliseconds(1500)
 
     /// How often a parked window is parked again before it is taken into the shown workspace
@@ -148,15 +155,24 @@ final class VirtualSpaces: SpaceProvider {
     /// A switch never moves the pointer
     var pointerFollowsFocus = false
 
+    /// Whether the left mouse button is down
+    private let isMouseDown: () -> Bool
+    /// What a press of the left mouse button reached a moment ago, asking the app with the given pid when something
+    /// without a Dock icon covers it; nil without a press or when it cannot be told
+    private let pressTarget: (Int) -> PressTarget?
+
     init(focuser: WindowFocusing, focusHistory: SpaceFocusHistory, permissions: PermissionMonitor,
          memory: WorkspaceMemory, displayEdges: @escaping (String) -> DisplayEdges?,
-         desktopWindow: @escaping (String) -> (id: Int, pid: Int)?) {
+         desktopWindow: @escaping (String) -> (id: Int, pid: Int)?, isMouseDown: @escaping () -> Bool = { false },
+         pressTarget: @escaping (Int) -> PressTarget? = { _ in nil }) {
         self.focuser = focuser
         self.focusHistory = focusHistory
         self.permissions = permissions
         self.memory = memory
         self.displayEdges = displayEdges
         self.desktopWindow = desktopWindow
+        self.isMouseDown = isMouseDown
+        self.pressTarget = pressTarget
     }
 
     // MARK: - Listing
@@ -303,6 +319,20 @@ final class VirtualSpaces: SpaceProvider {
             }
             return nil
         }
+        // A press gave the focus: on the desktop it activated Finder, which put its last window in front; on the strip of
+        // a parked window it grabbed that window, which joins the shown workspace
+        // macos-behavior: desktop-press-activates-finder
+        let press = pressTarget(focused.pid)
+        if press == .window(focused.id) {
+            grab(focused.id)
+            return nil
+        }
+        if let desktop = store.display(of: workspace, among: displays).flatMap(desktopWindow), press == .app(pid: desktop.pid),
+           focused.pid == desktop.pid {
+            Self.logger.info("window \(focused.id, privacy: .public) put in front by a press on the desktop: it stays parked")
+            focusLeftBehind = focused.id
+            return nil
+        }
         // An app activated from outside (the Dock, ⌘Tab) puts its last window in front, which waits in another
         // workspace; while it has a window in the workspace its display shows, that one takes the focus instead
         if let display = store.display(of: workspace, among: displays), let shown = store.shown[display],
@@ -312,6 +342,7 @@ final class VirtualSpaces: SpaceProvider {
             enqueue { self.focus((id: here.id, pid: here.pid)) }
             return nil
         }
+        Self.logger.info("window \(focused.id, privacy: .public) has the focus from outside (press: \(press.map { "\($0)" } ?? "none", privacy: .public)): its workspace comes")
         return (focused, workspace)
     }
 
@@ -524,6 +555,22 @@ final class VirtualSpaces: SpaceProvider {
                 ?? windows.first(where: { store.workspace(ofWindow: $0.id) == shown && $0.state == .shown }).map({ (id: $0.id, pid: $0.pid) })
                 ?? desktopWindow(display) else { return }
         focus(target)
+    }
+
+    /// A parked window grabbed at the strip it shows joins the workspace shown on its display: the user fetches it, and
+    /// what the drag leaves is placed once the button is up
+    private func grab(_ id: Int) {
+        guard let workspace = store.workspace(ofWindow: id), !store.isShown(workspace, among: displays),
+              let display = store.display(of: workspace, among: displays), let shown = store.shown[display] else { return }
+        Self.logger.info("window \(id, privacy: .public) grabbed at its parked strip: it joins the shown workspace")
+        store.assign(id, to: shown)
+        store.keptFrames[id] = nil
+        reparks[id] = nil
+        remember(now: true)
+        enqueue {
+            while self.isMouseDown() { try? await Task.sleep(for: .milliseconds(100)) }
+            await self.refresh()
+        }
     }
 
     // MARK: - Quitting

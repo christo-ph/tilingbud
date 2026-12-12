@@ -148,7 +148,7 @@ final class FocusFollowsMouse {
     }
 
     /// A visible TilingBud window that takes mouse events under the pointer (Settings, a panel): the pointer is ours
-    private static func ownWindowTakesPointer() -> Bool {
+    static func ownWindowTakesPointer() -> Bool {
         let point = NSEvent.mouseLocation
         return NSApp.windows.contains { $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(point) }
     }
