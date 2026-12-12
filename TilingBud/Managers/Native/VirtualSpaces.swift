@@ -32,9 +32,10 @@ nonisolated enum WorkspaceParking {
         return CGRect(x: x, y: edges.screen.maxY - strip.height, width: size.width, height: size.height)
     }
 
-    /// A frame on a display: as it is while it overlaps the display, else centred on it at most the display's size
-    static func onDisplay(_ frame: CGRect, screen: CGRect) -> CGRect {
-        guard !frame.intersects(screen) else { return frame }
+    /// A frame on a display: as it is while it is in view there, else centred on it at most the display's size
+    static func onDisplay(_ frame: CGRect, edges: DisplayEdges) -> CGRect {
+        let screen = edges.screen
+        guard !frame.intersects(screen) || isInCorner(frame, edges: edges) else { return frame }
         let size = CGSize(width: min(frame.width, screen.width), height: min(frame.height, screen.height))
         return CGRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2, width: size.width, height: size.height)
     }
@@ -44,6 +45,13 @@ nonisolated enum WorkspaceParking {
     // macos-behavior: offscreen-clamp
     static func isParked(_ frame: CGRect, edges: DisplayEdges) -> Bool {
         frame.minX >= edges.screen.maxX - strip.width - tolerance || frame.maxX <= edges.screen.minX + strip.width + tolerance
+    }
+
+    /// Whether a window waits in a lower corner as a parked one does; the `scroll` layout parks its columns at the sides
+    /// at their height
+    // macos-behavior: offscreen-clamp
+    static func isInCorner(_ frame: CGRect, edges: DisplayEdges) -> Bool {
+        isParked(frame, edges: edges) && frame.minY > edges.screen.midY
     }
 }
 
@@ -365,9 +373,11 @@ final class VirtualSpaces: SpaceProvider {
             let kept = store.keptFrames[window.id]
             if store.isShown(workspace, among: displays) {
                 if let kept {
-                    placements[window.id] = .back(WorkspaceParking.onDisplay(kept, screen: edges.screen))
-                } else if !frame.intersects(edges.screen) {
-                    placements[window.id] = .back(WorkspaceParking.onDisplay(frame, screen: edges.screen))
+                    placements[window.id] = .back(WorkspaceParking.onDisplay(kept, edges: edges))
+                } else if !frame.intersects(edges.screen) || WorkspaceParking.isInCorner(frame, edges: edges),
+                          placedAt[window.id].map({ now - $0 > placementEcho }) ?? true {
+                    // Off the display, or left in the parking corner after a display change
+                    placements[window.id] = .back(WorkspaceParking.onDisplay(frame, edges: edges))
                 }
                 continue
             }
@@ -524,9 +534,9 @@ final class VirtualSpaces: SpaceProvider {
         _ = try? await serially {
             var frames: [Int: CGRect] = [:]
             for (id, kept) in self.store.keptFrames {
-                let screen = self.store.workspace(ofWindow: id).flatMap { self.store.display(of: $0, among: self.displays) }
-                    .flatMap(self.displayEdges)?.screen
-                frames[id] = screen.map { WorkspaceParking.onDisplay(kept, screen: $0) } ?? kept
+                let edges = self.store.workspace(ofWindow: id).flatMap { self.store.display(of: $0, among: self.displays) }
+                    .flatMap(self.displayEdges)
+                frames[id] = edges.map { WorkspaceParking.onDisplay(kept, edges: $0) } ?? kept
             }
             // The workspaces stay: the next start parks the windows of those not shown again
             self.store.keptFrames = [:]

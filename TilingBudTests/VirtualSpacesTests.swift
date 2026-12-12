@@ -580,6 +580,30 @@ final class VirtualSpacesTests: XCTestCase {
         XCTAssertEqual(host.presentedWindow(10)?.space, first, "it joined the shown workspace")
     }
 
+    /// After the monitor came back from its stand-in, windows of the shown workspace waited in the parking corner, kept
+    /// there or with that corner as their kept place, and neither a switch nor a Dock click brought them into view
+    func testAWindowOfTheShownWorkspaceLeftInTheParkingCornerComesIntoView() async {
+        var state = WorkspaceState()
+        state.store.create(on: "MAIN")
+        state.store.create(on: "SIDE")
+        state.store.settle(displays: [WorkspaceDisplay(identifier: "MAIN", number: 1), WorkspaceDisplay(identifier: "SIDE", number: 2)])
+        state.store.assign(10, to: 1)
+        state.store.assign(12, to: 1)
+        let corner = CGRect(x: -399, y: 658, width: 400, height: 300)   // macOS kept it above the Dock
+        state.store.keptFrames[10] = corner
+        state.windows = [10, 12].map { WorkspaceWindow(id: $0, app: "Notes", title: "Window \($0)", frame: corner) }
+        let memory = WorkspaceMemory(file: nil)
+        memory.rememberNow(state)
+        make(memory: memory)
+        await host.place([10: corner, 12: corner])
+
+        host.read()
+        await letTheListingMatchFrames()
+        let middle = CGRect(x: 300, y: 250, width: 400, height: 300)
+        XCTAssertEqual(host.frame(of: 10), middle, "its kept place is the corner")
+        XCTAssertEqual(host.frame(of: 12), middle, "no kept place")
+    }
+
     func testAfterACrashTheWindowsAreParkedAndPutBackAsTheMemoryKeptThem() async {
         // Before the crash: workspace 3 shown with window 12 brought back from its parked place, and window 10 in the
         // hidden workspace 1 still on screen
