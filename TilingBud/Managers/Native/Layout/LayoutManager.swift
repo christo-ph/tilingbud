@@ -1581,7 +1581,10 @@ final class LayoutManager: ObservableObject {
         let atPointer = pointer.map { point in
             layouts.values.flatMap(\.expected.keys).filter { currentFrame($0)?.insetBy(dx: -Self.resizeHandle, dy: -Self.resizeHandle).contains(point) == true }
         } ?? []
-        let candidates = [pressed, latest?.windows.first(where: \.hasFocus)?.id].compactMap { $0 } + atPointer.sorted()
+        // A window that left the screen while the button was held (a workspace switch parked it) was not dragged
+        let notShown = Set((latest?.windows ?? []).filter { $0.state != .shown }.map(\.id))
+        let candidates = ([pressed, latest?.windows.first(where: \.hasFocus)?.id].compactMap { $0 } + atPointer.sorted())
+            .filter { !notShown.contains($0) }
         let focused = candidates.first { id in
             guard let actual = currentFrame(id), let expected = layouts.values.lazy.compactMap({ $0.expected[id] }).first else { return false }
             return abs(actual.width - expected.width) > Self.tolerance || abs(actual.height - expected.height) > Self.tolerance

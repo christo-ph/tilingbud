@@ -2379,6 +2379,31 @@ final class LayoutMouseTests: XCTestCase {
         XCTAssertFalse(manager.balance(spaceID: 9), "a space that is not arranged")
     }
 
+    /// A workspace switch while the button was held parked the window it went down in, in a lower corner: the release
+    /// dropped it below all the others
+    func testAWindowParkedWhileTheButtonIsHeldIsNotDropped() async {
+        let (manager, placer) = await arranged()
+        let before = placer.frames
+        manager.mousePressed { placer.frames[$0] }
+        let parked = { (id: Int) in
+            Window(id: id, pid: 1, app: "App", title: "", space: 1, frame: Window.WindowFrame(x: 999, y: 593, w: 500, h: 600),
+                   hasFocus: false, state: .otherSpace, isSticky: false)
+        }
+        manager.handle(SpaceSnapshot(spaces: [Space(id: 1, index: 1, label: "", type: .bsp, display: 1, hasFocus: false, isVisible: false),
+                                              Space(id: 2, index: 2, label: "", type: .bsp, display: 1, hasFocus: true, isVisible: true)],
+                                     windows: [parked(1), parked(2)]))
+        await manager.waitUntilIdle()
+        let frames = [1: parked(1).cgFrame, 2: parked(2).cgFrame]
+        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: CGPoint(x: 300, y: 300), pressed: 1)
+        await manager.waitUntilIdle()
+
+        manager.handle(SpaceSnapshot(spaces: [Space(id: 1, index: 1, label: "", type: .bsp, display: 1, hasFocus: true, isVisible: true)],
+                                     windows: [window(1, x: 0, focus: true), window(2, x: 500)]))
+        await manager.waitUntilIdle()
+        XCTAssertEqual(placer.frames[1], before[1], "side by side as before")
+        XCTAssertEqual(placer.frames[2], before[2])
+    }
+
     func testAWindowDroppedOntoTheSideOfAnotherIsInsertedThere() async {
         let (manager, placer) = await arranged()
         let target = placer.frames[2]!
