@@ -386,6 +386,16 @@ final class AXWindowAccessTests: XCTestCase {
         XCTAssertEqual(Array(token[12..<20]), [7, 0, 0, 0, 0, 0, 0, 0], "element ID")
     }
 
+    func testTheSearchByElementIDTakesTheWindowNotTheMenuBarThatNamesItToo() {
+        // Element 2 is the app's menu bar, 42 the window, 43 a button in its title bar: all three name window 7
+        let roles: [UInt64: String] = [2: kAXMenuBarRole, 42: kAXWindowRole, 43: kAXButtonRole]
+        var asked: [UInt64] = []
+        let found = AXWindowAccess.firstWindow(element: { roles[$0] == nil ? nil : $0 }, matches: { _ in true },
+                                               role: { asked.append($0); return roles[$0] }, deadline: .distantFuture)
+        XCTAssertEqual(found, 42)
+        XCTAssertEqual(asked, [2, 42], "only elements that name the window are asked for their role")
+    }
+
     func testOwnWindowsAreNeverQueried() {
         let ownPid = Int(ProcessInfo.processInfo.processIdentifier)
         XCTAssertNil(AXWindowAccess.element(forWindowID: 1, pid: ownPid, api: .system))

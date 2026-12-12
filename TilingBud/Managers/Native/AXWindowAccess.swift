@@ -118,17 +118,23 @@ nonisolated enum AXWindowAccess {
 
     private static func searchByRemoteToken(pid: pid_t, matches: (AXUIElement) -> Bool, api: SkyLightAPI) -> AXUIElement? {
         guard let create = api.axUIElementCreateWithRemoteToken else { return nil }
-        let deadline = Date().addingTimeInterval(searchBudget)
+        return firstWindow(element: { create(remoteToken(pid: pid, elementID: $0) as CFData)?.takeRetainedValue() },
+                           matches: matches, role: { attribute(kAXRoleAttribute, of: $0) },
+                           deadline: Date().addingTimeInterval(searchBudget))
+    }
+
+    /// The first element, by element ID, that answers with the window's ID and is a window. An app's menu bar and the
+    /// buttons in a window's title bar answer with the window's ID too, and the menu bar comes first: placing it moves
+    /// nothing. Only elements that answer with the window's ID are asked for their role: asking an application element
+    /// for it switches Chromium apps into full accessibility for the rest of their life (seen by Vorssaint, their
+    /// issue #953).
+    // macos-behavior: ax-window-id-of-menu-bar
+    static func firstWindow<Element>(element: (UInt64) -> Element?, matches: (Element) -> Bool,
+                                     role: (Element) -> String?, deadline: Date) -> Element? {
         var elementID: UInt64 = 0
         while Date() < deadline && elementID < 5000 {
             defer { elementID += 1 }
-            guard let element = create(remoteToken(pid: pid, elementID: elementID) as CFData)?.takeRetainedValue() else {
-                continue
-            }
-            // No role query: `_AXUIElementGetWindow` only succeeds for windows, and asking an
-            // application element for its role switches Chromium apps into full accessibility
-            // for the rest of their life (seen by Vorssaint, their issue #953)
-            if matches(element) { return element }
+            if let candidate = element(elementID), matches(candidate), role(candidate) == kAXWindowRole { return candidate }
         }
         return nil
     }
