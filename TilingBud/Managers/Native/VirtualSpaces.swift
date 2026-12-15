@@ -106,8 +106,8 @@ final class VirtualSpaces: SpaceProvider {
     private var windows: [Window] = []
     /// When each window was last placed, so a listing read meanwhile does not count it as moved by its app
     private var placedAt: [Int: ContinuousClock.Instant] = [:]
-    /// How often each parked window was parked again after its app moved it
-    private var reparks: [Int: Int] = [:]
+    /// When each parked window was parked again after its app moved it, within the last `reparkSpan`
+    private var reparks: [Int: [ContinuousClock.Instant]] = [:]
     /// Windows to park although they have a kept frame: macOS moved them to another display when theirs went away
     private var awayFromHome: Set<Int> = []
     /// The change that runs or was asked for last; the next one waits for it
@@ -130,8 +130,11 @@ final class VirtualSpaces: SpaceProvider {
     /// How long an app TilingBud focused, or a press, may still move the focus to one of its windows
     static let ownFocusEcho: Duration = .milliseconds(1500)
 
-    /// How often a parked window is parked again before it is taken into the shown workspace
+    /// How often a parked window is parked again within `reparkSpan` before it is taken into the shown workspace
     static let reparkLimit = 3
+    /// How far back the re-parks of a window count: an app that moves its window back once in a while, as after a wake,
+    /// does not keep it on screen
+    var reparkSpan: Duration = .seconds(10)
     /// How long after a placement a listing may still show the window where it was, and with the focus it had (macOS
     /// reports a new front process up to about a second late)
     var placementEcho: Duration = .seconds(1)
@@ -440,8 +443,11 @@ final class VirtualSpaces: SpaceProvider {
                 awayFromHome.remove(id)
                 frames[id] = frame
             case .parkedAgain(let frame):
-                reparks[id, default: 0] += 1
-                if reparks[id, default: 0] > Self.reparkLimit, let workspace = store.workspace(ofWindow: id),
+                let now = ContinuousClock.now
+                let recent = reparks[id, default: []].filter { now - $0 < reparkSpan } + [now]
+                reparks[id] = recent
+                Self.logger.info("window \(id, privacy: .public) left its parked place: parked again, \(recent.count, privacy: .public) times within \(self.reparkSpan, privacy: .public)")
+                if recent.count > Self.reparkLimit, let workspace = store.workspace(ofWindow: id),
                    let display = store.display(of: workspace, among: displays), let shown = store.shown[display] {
                     // An app that keeps its window on screen: the window joins the workspace shown there
                     Self.logger.info("window \(id, privacy: .public) keeps leaving its parked place: it joins the shown workspace")

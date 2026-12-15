@@ -633,6 +633,26 @@ final class VirtualSpacesTests: XCTestCase {
         XCTAssertEqual(host.presentedWindow(10)?.space, first, "it joined the shown workspace")
     }
 
+    /// Each wake put an app's parked window back on screen once; the re-parks of a whole day added up until the window
+    /// joined the shown workspace
+    func testAParkedWindowItsAppMovesOnceInAWhileStaysOnItsWorkspace() async throws {
+        make()
+        spaces.placementEcho = .zero
+        spaces.reparkSpan = .milliseconds(50)
+        host.read()
+        let third = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [10], toSpace: third, follow: false)
+        for round in 1...(VirtualSpaces.reparkLimit + 1) {
+            try await Task.sleep(for: .milliseconds(100))
+            await host.place([10: CGRect(x: 200, y: 200, width: 400, height: 300)])   // the app puts it back on screen
+            host.read()
+            await letTheListingMatchFrames()
+            XCTAssertEqual(host.frame(of: 10)?.minX, -399, "parked again, round \(round)")
+        }
+        host.read()
+        XCTAssertEqual(host.presentedWindow(10)?.space, third, "it stays on its workspace")
+    }
+
     /// After the monitor came back from its stand-in, windows of the shown workspace waited in the parking corner, kept
     /// there or with that corner as their kept place, and neither a switch nor a Dock click brought them into view
     func testAWindowOfTheShownWorkspaceLeftInTheParkingCornerComesIntoView() async {
