@@ -632,6 +632,18 @@ final class MinimizedHeuristicTests: XCTestCase {
         XCTAssertEqual(windows.first?.hasFocus, true)
     }
 
+    /// A reminder floating above the app's other windows took the focus: the app's parked main window counted as
+    /// focused and its workspace came
+    func testAKeyWindowOnAnotherLevelLeavesTheAppsListedWindowsWithoutTheFocus() throws {
+        var reminder = info(7, onScreen: true)
+        reminder[kCGWindowLayer as String] = Int(CGWindowLevelForKey(.floatingWindow))
+        let windows = WindowMapping.buildWindows(
+            infos: [reminder, info(1, onScreen: true)], spaces: try listed(), spaceIDsForWindow: { _ in [1] },
+            frontmostPid: 100, focusedWindowID: 7, ownPid: 9)
+        XCTAssertEqual(windows.map(\.id), [1], "a window floating above the others is not listed")
+        XCTAssertEqual(windows.first?.hasFocus, false, "the focus is in the floating window")
+    }
+
     func testAWindowOfAHiddenAppIsHiddenWithItNotMinimized() throws {
         let windows = WindowMapping.buildWindows(
             infos: [info(2, onScreen: false)], spaces: try listed(), spaceIDsForWindow: { _ in [1] },
