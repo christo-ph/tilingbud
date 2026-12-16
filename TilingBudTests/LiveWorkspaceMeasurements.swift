@@ -25,6 +25,17 @@ final class LiveWorkspaceMeasurements: XCTestCase {
     private var finderWindows: [Int] = []
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tilingbud_live_measure_\(UUID().uuidString)")
 
+    /// Also after a failure: the apps and Finder windows the test opened do not stay on the desktop
+    override func tearDown() async throws {
+        if let manager {
+            for id in finderWindows { try? await manager.closeWindow(id: id) }
+        }
+        for app in started where !app.isTerminated { app.forceTerminate() }
+        finderWindows = []
+        started = []
+        try await super.tearDown()
+    }
+
     private func snapshot() async throws -> SpaceSnapshot {
         try await Task.sleep(for: .milliseconds(200))
         return try await manager.querySnapshot()
@@ -185,9 +196,6 @@ final class LiveWorkspaceMeasurements: XCTestCase {
         try await manager.switchToSpace(index: mainIndex)
         try await manager.destroySpace(id: hidden)
         await manager.putWindowsBack()
-        for id in finderWindows { try? await manager.closeWindow(id: id) }
-        for app in started { app.forceTerminate() }
-        try await Task.sleep(for: .seconds(1))
 
         let report = lines.joined(separator: "\n")
         try LiveReport.write(report, to: "/tmp/tilingbud_virtual_measure.txt")

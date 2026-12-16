@@ -136,7 +136,11 @@ final class LiveVirtualSpacesTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(600))
         now = try await snapshot()
         let notBack = before.filter { id, original in !Self.isNear(frame(id, in: now), original) }.map(\.key).sorted()
-        lines.append("after removing the workspace: windows not back where they were: \(notBack)")
+        let app = Dictionary(start.windows.map { ($0.id, $0.app) }, uniquingKeysWith: { first, _ in first })
+        let notBackNamed = notBack.map { id in
+            "\(id) \(app[id] ?? "-") \(Self.describe(before[id])) -> \(Self.describe(frame(id, in: now)))"
+        }
+        lines.append("after removing the workspace: windows not back where they were: \(notBackNamed)")
 
         let report = lines.joined(separator: "\n")
         try LiveReport.write(report, to: "/tmp/tilingbud_virtual_live.txt")
