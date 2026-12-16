@@ -6,8 +6,9 @@
 //  Opt-in probes (TEST_RUNNER_TILINGBUD_LIVE_PROBE_<NAME>=1, run by `just live`) that repeat the measured paths of the
 //  "Ruled out" and "Leads" tables in docs/macos-compatibility.md on the running system. A ruled-out
 //  feature passes while every path stays without effect and fails when one works, asking to re-evaluate the feature;
-//  a lead passes while its path works. Each probe restores what it changed, reads the state back and writes one line
-//  per path to /tmp/tilingbud_probe_<name>.txt. The private calls here are probe-only: the app does not make them.
+//  a lead passes while its path works, and a feature ruled out from a version on is a lead on earlier versions. Each
+//  probe restores what it changed, reads the state back and writes one line per path to
+//  /tmp/tilingbud_probe_<name>.txt. The private calls here are probe-only: the app does not make them.
 //
 
 import XCTest
@@ -53,6 +54,13 @@ enum ProbeOutcome: Equatable {
     static func ruledOut(_ paths: [(name: String, worked: Bool)]) -> ProbeOutcome {
         paths.first(where: \.worked).map { .worksNow(path: $0.name) } ?? .stillImpossible
     }
+
+    /// The outcome of a feature ruled out from `version` on: on an earlier version its paths are still a lead there
+    static func ruledOut(_ paths: [(name: String, worked: Bool)], from version: MacOSVersion,
+                         on running: MacOSVersion = .current) -> ProbeOutcome {
+        guard running < version else { return ruledOut(paths) }
+        return paths.first(where: { !$0.worked }).map { .stoppedWorking(path: $0.name) } ?? .stillWorks
+    }
 }
 
 /// Runs the outcome mapping without touching the desktop
@@ -73,6 +81,16 @@ final class ProbeOutcomeTests: XCTestCase {
         XCTAssertEqual(ProbeOutcome.ruledOut([("a", false), ("b", false)]), .stillImpossible)
         XCTAssertEqual(ProbeOutcome.ruledOut([("a", false), ("b", true), ("c", true)]), .worksNow(path: "b"))
     }
+
+    /// Ruled out from 27.3 on: on 27.2.1 the bridge still removed a desktop, which is no reason to re-evaluate
+    func testAFeatureRuledOutFromAVersionIsALeadBeforeIt() {
+        let ruledOutFrom = MacOSVersion(major: 27, minor: 3)
+        let before = MacOSVersion(major: 27, minor: 2, patch: 1)
+        XCTAssertEqual(ProbeOutcome.ruledOut([("bridge", true)], from: ruledOutFrom, on: before), .stillWorks)
+        XCTAssertEqual(ProbeOutcome.ruledOut([("bridge", false)], from: ruledOutFrom, on: before), .stoppedWorking(path: "bridge"))
+        XCTAssertEqual(ProbeOutcome.ruledOut([("bridge", false)], from: ruledOutFrom, on: ruledOutFrom), .stillImpossible)
+        XCTAssertEqual(ProbeOutcome.ruledOut([("bridge", true)], from: ruledOutFrom, on: ruledOutFrom), .worksNow(path: "bridge"))
+    }
 }
 
 @MainActor
@@ -81,6 +99,9 @@ final class RuledOutProbes: XCTestCase {
     // MARK: - Harness
 
     private var lines: [String] = []
+
+    /// From this version on WindowManager rejects the bridged operations of other apps; before it they are leads
+    private static let bridgeRuledOut = MacOSVersion(major: 27, minor: 3)
 
     /// Runs one probe behind its opt-in variable (`TILINGBUD_LIVE_PROBE_<NAME>`, named in full so `just live-tests`
     /// finds it), writes its report to /tmp/tilingbud_probe_<name>.txt and turns the outcome into pass, failure or skip
@@ -514,7 +535,7 @@ final class RuledOutProbes: XCTestCase {
 
     /// Reordering desktops without Mission Control: the bridged space move puts a hidden desktop of the main display one
     /// position later on the same display and back. A lead until 27.3 (26C5056a), where it had no effect: ruled out
-    /// since, the probe fails when it works again
+    /// since, the probe fails when it works again there
     func testReorderingDesktopsThroughTheBridge() async throws {
         try await probe("TILINGBUD_LIVE_PROBE_SPACE_REORDER", feature: "reordering desktops through the bridge") {
             let manager = NativeManager()
@@ -532,13 +553,13 @@ final class RuledOutProbes: XCTestCase {
             let restored = try await manager.querySnapshot().regularSpaces(onDisplay: 1).map { $0.id }
             lines.append("order \(desktops.map(\.id)); space \(space) to position \(from + 2): \(moved); back: \(restored)")
             XCTAssertEqual(restored, desktops.map(\.id), "the probe left the desktops in another order")
-            return .ruledOut([("bridged space move on the same display", moved.firstIndex(of: space) == from + 1)])
+            return .ruledOut([("bridged space move on the same display", moved.firstIndex(of: space) == from + 1)], from: Self.bridgeRuledOut)
         }
     }
 
     /// Switching spaces through the bridge (a fallback should the Dock swipe stop working): the main display shows its
     /// next desktop through `SLSBridgedManagedDisplaySetCurrentSpaceOperation` and the former one again. A lead until
-    /// 27.3 (26C5056a), where the next desktop was not shown: ruled out since, the probe fails when it works again
+    /// 27.3 (26C5056a), where the next desktop was not shown: ruled out since, the probe fails when it works again there
     func testSwitchingSpacesThroughTheBridge() async throws {
         try await probe("TILINGBUD_LIVE_PROBE_BRIDGED_SWITCH", feature: "switching spaces through the bridge") {
             let manager = NativeManager()
@@ -559,13 +580,13 @@ final class RuledOutProbes: XCTestCase {
                 lines.append("to space \(goal.index): \(arrived ? String(format: "shown after %.3f s", Date().timeIntervalSince(start)) : "not shown")")
                 shown.append(arrived)
             }
-            return .ruledOut([("bridged set current space", shown.first == true)])
+            return .ruledOut([("bridged set current space", shown.first == true)], from: Self.bridgeRuledOut)
         }
     }
 
     /// Removing a desktop without Mission Control: a desktop added through Mission Control (the app's way) is removed
     /// with `SLSBridgedSpaceDestroyOperation`; Mission Control removes it if the bridge did not. A lead until 27.3
-    /// (26C5056a), where the desktop stayed: ruled out since, the probe fails when it works again
+    /// (26C5056a), where the desktop stayed: ruled out since, the probe fails when it works again there
     func testRemovingADesktopThroughTheBridge() async throws {
         try await probe("TILINGBUD_LIVE_PROBE_SPACE_DESTROY", feature: "removing a desktop through the bridge") {
             guard AXIsProcessTrusted() else { return .undecided(reason: "no Accessibility access (adding the desktop needs Mission Control)") }
@@ -580,7 +601,7 @@ final class RuledOutProbes: XCTestCase {
             let removed = try await !manager.querySnapshot().spaces.contains { $0.id == added }
             lines.append("desktop \(added) added through Mission Control, removed through the bridge: \(removed)")
             if !removed { try await manager.destroySpace(id: added) }
-            return .ruledOut([("bridged space destroy", removed)])
+            return .ruledOut([("bridged space destroy", removed)], from: Self.bridgeRuledOut)
         }
     }
 }
