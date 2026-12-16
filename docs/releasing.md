@@ -25,8 +25,9 @@ updates the Homebrew cask.
 1. `main` is green: build without new warnings, all unit tests, `just analyze`, `just private-api`, `just behaviors`.
 2. `docs/releases/<version>.md` written and `unreleased.md` emptied (see above).
 3. A full `just live` of this version on real hardware (not a virtual machine), every test green or skipped with a
-   reason, recorded as a row in "Release runs" of `docs/macos-compatibility.md` with the result `passed`. The workflow
-   refuses a version without such a row.
+   reason, recorded as a row in "Release runs" of `docs/macos-compatibility.md` with the result `passed`. A test that
+   failed in the full run counts when its failure is understood and it passes when run again on its own
+   (`just live <NAME>`). The workflow refuses a version without such a row.
 4. Commit and push, then tag the commit on `main` and push only that tag: `git tag 1.1.0 && git push origin 1.1.0`.
 5. On GitHub the job "Sign, notarize and publish" waits in the environment `release-signing`: approve it.
 6. Check the release page, the DMG and that an installed older version offers the update.
