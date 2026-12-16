@@ -20,6 +20,8 @@ final class FakePlacer {
     var maximumWidth: [Int: CGFloat] = [:]
     /// Points a window adds to its width after every placement
     var grows: [Int: CGFloat] = [:]
+    /// Points a window narrows at most per placement (Word after a zoom)
+    var shrinksAtMost: [Int: CGFloat] = [:]
     /// Frames a window keeps once instead of the one asked for (macOS still holding its own arrangement)
     var holdsOnce: [Int: CGRect] = [:]
     /// Windows that cannot be reached (their app not ready yet)
@@ -36,6 +38,9 @@ final class FakePlacer {
             var actual = frame
             actual.size.width = min(max(frame.width, minimumWidth[id] ?? 0), maximumWidth[id] ?? .infinity) + (grows[id] ?? 0)
             actual.size.height = max(frame.height, minimumHeight[id] ?? 0)
+            if let step = shrinksAtMost[id], let current = frames[id], actual.width < current.width - step {
+                actual.size.width = current.width - step
+            }
             if let held = holdsOnce.removeValue(forKey: id) { actual = held }
             frames[id] = actual
             results[id] = .placed(FrameResult(requested: frame, actual: actual))
@@ -2274,6 +2279,16 @@ final class LayoutManagerTests: XCTestCase {
         XCTAssertEqual(placer.frames[1]?.width, 1000, "the other window takes the space")
     }
 
+    /// After a zoom, Word narrowed by about 230 pt per placement, and the layout left it floating after four
+    func testAWindowThatComesCloserWithEveryPlacementGetsToItsPlace() async {
+        let manager = makeManager()
+        placer.frames[2] = CGRect(x: 0, y: 25, width: 3000, height: 600)
+        placer.shrinksAtMost[2] = 230
+        await run(manager, [window(1), window(2, x: 500)])
+        XCTAssertTrue(manager.reports.isEmpty, "not floating")
+        XCTAssertEqual(placer.frames[2]?.width ?? 0, placer.frames[1]?.width ?? 0, accuracy: 2, "the two share the width")
+    }
+
     func testAWindowThatKeepsGrowingEndsUpFloatingWithAReport() async {
         let manager = makeManager()
         placer.grows[2] = 40
@@ -2362,6 +2377,31 @@ final class LayoutMouseTests: XCTestCase {
         XCTAssertEqual(placer.frames[1]?.width, 500)
         XCTAssertEqual(placer.frames[2]?.width, 500)
         XCTAssertFalse(manager.balance(spaceID: 9), "a space that is not arranged")
+    }
+
+    /// A workspace switch while the button was held parked the window it went down in, in a lower corner: the release
+    /// dropped it below all the others
+    func testAWindowParkedWhileTheButtonIsHeldIsNotDropped() async {
+        let (manager, placer) = await arranged()
+        let before = placer.frames
+        manager.mousePressed { placer.frames[$0] }
+        let parked = { (id: Int) in
+            Window(id: id, pid: 1, app: "App", title: "", space: 1, frame: Window.WindowFrame(x: 999, y: 593, w: 500, h: 600),
+                   hasFocus: false, state: .otherSpace, isSticky: false)
+        }
+        manager.handle(SpaceSnapshot(spaces: [Space(id: 1, index: 1, label: "", type: .bsp, display: 1, hasFocus: false, isVisible: false),
+                                              Space(id: 2, index: 2, label: "", type: .bsp, display: 1, hasFocus: true, isVisible: true)],
+                                     windows: [parked(1), parked(2)]))
+        await manager.waitUntilIdle()
+        let frames = [1: parked(1).cgFrame, 2: parked(2).cgFrame]
+        manager.mouseReleased(currentFrame: { frames[$0] }, pointer: CGPoint(x: 300, y: 300), pressed: 1)
+        await manager.waitUntilIdle()
+
+        manager.handle(SpaceSnapshot(spaces: [Space(id: 1, index: 1, label: "", type: .bsp, display: 1, hasFocus: true, isVisible: true)],
+                                     windows: [window(1, x: 0, focus: true), window(2, x: 500)]))
+        await manager.waitUntilIdle()
+        XCTAssertEqual(placer.frames[1], before[1], "side by side as before")
+        XCTAssertEqual(placer.frames[2], before[2])
     }
 
     func testAWindowDroppedOntoTheSideOfAnotherIsInsertedThere() async {

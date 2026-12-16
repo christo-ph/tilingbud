@@ -118,17 +118,23 @@ nonisolated enum AXWindowAccess {
 
     private static func searchByRemoteToken(pid: pid_t, matches: (AXUIElement) -> Bool, api: SkyLightAPI) -> AXUIElement? {
         guard let create = api.axUIElementCreateWithRemoteToken else { return nil }
-        let deadline = Date().addingTimeInterval(searchBudget)
+        return firstWindow(element: { create(remoteToken(pid: pid, elementID: $0) as CFData)?.takeRetainedValue() },
+                           matches: matches, role: { attribute(kAXRoleAttribute, of: $0) },
+                           deadline: Date().addingTimeInterval(searchBudget))
+    }
+
+    /// The first element, by element ID, that answers with the window's ID and is a window. An app's menu bar and the
+    /// buttons in a window's title bar answer with the window's ID too, and the menu bar comes first: placing it moves
+    /// nothing. Only elements that answer with the window's ID are asked for their role: asking an application element
+    /// for it switches Chromium apps into full accessibility for the rest of their life (seen by Vorssaint, their
+    /// issue #953).
+    // macos-behavior: ax-window-id-of-menu-bar
+    static func firstWindow<Element>(element: (UInt64) -> Element?, matches: (Element) -> Bool,
+                                     role: (Element) -> String?, deadline: Date) -> Element? {
         var elementID: UInt64 = 0
         while Date() < deadline && elementID < 5000 {
             defer { elementID += 1 }
-            guard let element = create(remoteToken(pid: pid, elementID: elementID) as CFData)?.takeRetainedValue() else {
-                continue
-            }
-            // No role query: `_AXUIElementGetWindow` only succeeds for windows, and asking an
-            // application element for its role switches Chromium apps into full accessibility
-            // for the rest of their life (seen by Vorssaint, their issue #953)
-            if matches(element) { return element }
+            if let candidate = element(elementID), matches(candidate), role(candidate) == kAXWindowRole { return candidate }
         }
         return nil
     }
@@ -259,6 +265,24 @@ nonisolated enum AXWindowAccess {
             element = parent
         }
         return roles
+    }
+
+    /// The app and window a click at a point (top-left origin) reaches, as Accessibility routes it; no window for an
+    /// element outside any (Finder's desktop). Nil when Accessibility is not granted or no app answers within the
+    /// messaging timeout; the caller makes sure no window of this process takes the click (calls to it can hang).
+    ///
+    /// - Parameter pid: The app to ask what it has at the point, whatever covers it; nil asks where the click goes
+    static func clickTarget(at point: CGPoint, inApp pid: Int? = nil, api: SkyLightAPI) -> (pid: Int, windowID: Int?)? {
+        guard AXIsProcessTrusted(), pid != Int(ProcessInfo.processInfo.processIdentifier),
+              let getWindow = api.axUIElementGetWindow else { return nil }
+        let asked = pid.map { AXUIElementCreateApplication(pid_t($0)) } ?? AXUIElementCreateSystemWide()
+        var hit: AXUIElement?
+        var pid: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(asked, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, AXUIElementGetPid(hit, &pid) == .success else { return nil }
+        var id: UInt32 = 0
+        // Any element inside a window answers with the window's ID (`ax-window-id-of-menu-bar`)
+        return (Int(pid), getWindow(hit, &id) == .success && id != 0 ? Int(id) : nil)
     }
 
     /// ID of the app's focused window, nil if it has none or it cannot be read.

@@ -72,10 +72,10 @@ final class RuleEngine: ObservableObject {
     var spaceWaitingForWindow: (Window) -> LayoutManager.WaitingSpace? = { _ in nil }
     /// When a process started; nil when it is not known
     private let launchDate: (Int) -> Date?
-    /// When the engine started: the apps started up to `restoreWindow` later are those macOS reopens at login
+    /// When the engine started: the apps started up to `restoreWindow` before or after it are those macOS reopens at login
     private let startedAt: Date
-    /// How long after TilingBud's start a newly started app's windows still go back to their remembered space:
-    /// macOS reopened every app within 7 s
+    /// How long before or after TilingBud's start an app may have started for its windows to go back to their remembered
+    /// space: macOS reopened every app within 7 s
     static let restoreWindow: TimeInterval = 120
     /// New windows already sent to the space of a saved layout waiting for them
     private var sentToLayout: Set<Int> = []
@@ -233,7 +233,7 @@ final class RuleEngine: ObservableObject {
         guard movingTo[window.id] == nil, !isKeptByLayout(window), outcome.slot == nil,
               let waiting = spaceWaitingForWindow(window) else { return false }
         // A remembered place is only the last state: a rule naming a space wins, and it brings back only the
-        // windows of apps that were running at TilingBud's start or started with it
+        // windows of apps that started with TilingBud (at login)
         if waiting.source == .remembered {
             guard firstSight, outcome.space == nil, startedWithTilingBud(window.pid) else { return false }
         }
@@ -250,10 +250,11 @@ final class RuleEngine: ObservableObject {
         return true
     }
 
-    /// Whether the app was running when TilingBud started or started within `restoreWindow` after it
+    /// Whether the app started within `restoreWindow` before or after TilingBud, as macOS reopens apps at login. An app
+    /// that ran long before kept its windows on their spaces: only TilingBud started again.
     private func startedWithTilingBud(_ pid: Int) -> Bool {
         guard let launched = launchDate(pid) else { return false }
-        return launched.timeIntervalSince(startedAt) <= Self.restoreWindow
+        return abs(launched.timeIntervalSince(startedAt)) <= Self.restoreWindow
     }
 
     /// Applies the rules to every window that exists now.

@@ -473,6 +473,18 @@ final class ScrollShiftTests: XCTestCase {
     }
 }
 
+/// The swipe with the fingers macOS switches spaces with, while workspaces are used
+final class WorkspaceSwipeTests: XCTestCase {
+
+    func testASidewaysSwipeGoesToTheNextOrThePreviousWorkspace() {
+        let start = CGPoint(x: 0.5, y: 0.5)
+        XCTAssertEqual(RowSwipe.workspaceStep(from: start, to: CGPoint(x: 0.35, y: 0.52)), 1, "fingers moving left show the next one")
+        XCTAssertEqual(RowSwipe.workspaceStep(from: start, to: CGPoint(x: 0.65, y: 0.48)), -1)
+        XCTAssertNil(RowSwipe.workspaceStep(from: start, to: CGPoint(x: 0.45, y: 0.5)), "too short")
+        XCTAssertNil(RowSwipe.workspaceStep(from: start, to: CGPoint(x: 0.38, y: 0.7)), "mostly up: Mission Control's")
+    }
+}
+
 final class RowScrollMotionTests: XCTestCase {
 
     private let snaps: [CGFloat] = [0, 500, 1000, 1500, 2000, 2500]

@@ -80,13 +80,23 @@ enum ScreenGeometry {
     /// Vendor number of the display macOS shows for a few seconds while the only monitor wakes ("unkn")
     nonisolated static let standInVendor: UInt32 = 0x756E_6B6E
 
+    /// When each display that looks like the stand-in was first seen
+    @MainActor private static var standIns = StandInWatch()
+
     /// Whether a display is the stand-in macOS shows while the only monitor wakes: 1920 × 1080 without a name, its
-    /// vendor "unkn"; the monitor's spaces move there and back a few seconds later, and windows cannot be placed on it
+    /// vendor "unkn"; the monitor's spaces move there and back a few seconds later, and windows cannot be placed on it.
+    /// The same display shown for longer is the Mac's only display (Screen Sharing with the monitor off).
     // macos-behavior: stand-in-display-while-monitor-wakes
     @MainActor
     static func isStandIn(_ screen: NSScreen) -> Bool {
-        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
-        return CGDisplayVendorNumber(number.uint32Value) == standInVendor
+        guard let number = number(of: screen) else { return false }
+        return standIns.isWaking(number, looksLikeOne: CGDisplayVendorNumber(number) == standInVendor,
+                                 connected: Set(NSScreen.screens.compactMap(Self.number(of:))))
+    }
+
+    @MainActor
+    private static func number(of screen: NSScreen) -> UInt32? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 
     /// Whether the display with this UUID string is the stand-in shown while the only monitor wakes
@@ -111,4 +121,28 @@ nonisolated struct DisplayEdges: Equatable {
     /// What windows are parked against: the sides of the usable area, the display's top and bottom
     var screen: CGRect
     var neighbours: Set<ScreenEdge>
+}
+
+/// Tells the stand-in macOS shows for a few seconds while the only monitor wakes from the same kind of display shown
+/// for longer, which is the Mac's only display (Screen Sharing shows one while the monitor is off)
+// macos-behavior: stand-in-display-while-monitor-wakes
+nonisolated struct StandInWatch {
+    /// How long the stand-in stays while the monitor wakes (about four seconds), with room to spare
+    static let wake: Duration = .seconds(10)
+    /// When each connected display that looks like the stand-in was first seen, by display number
+    private var firstSeen: [UInt32: ContinuousClock.Instant] = [:]
+
+    /// Whether a display counts as the stand-in shown while the monitor wakes
+    /// - Parameters:
+    ///   - display: Its display number
+    ///   - looksLikeOne: Whether it looks like the stand-in
+    ///   - connected: The numbers of all connected displays; one that went away starts over when it comes back
+    mutating func isWaking(_ display: UInt32, looksLikeOne: Bool, connected: Set<UInt32>,
+                           now: ContinuousClock.Instant = .now) -> Bool {
+        firstSeen = firstSeen.filter { connected.contains($0.key) }
+        guard looksLikeOne else { return false }
+        let seen = firstSeen[display] ?? now
+        firstSeen[display] = seen
+        return now - seen < Self.wake
+    }
 }

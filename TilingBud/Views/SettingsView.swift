@@ -24,6 +24,10 @@ struct SettingsView: View {
     var store: SpaceStore?
     /// Adds and removes spaces; nil when the backend cannot
     var spaceActions: SpaceActions?
+    /// Whose spaces TilingBud started with
+    var runningSpaceMode: SpaceMode = .native
+    /// Per display (UUID), the Mission Control desktops workspaces leave unused
+    var unusedDesktops: () -> [String: Int] = { [:] }
     /// The space a window rule's `space` reaches now, for the apps a space's details list
     var ruleSpace: (WindowRule) -> Space? = { _ in nil }
     /// Arranges the managed spaces (native backend), for the list of windows it left floating
@@ -160,7 +164,8 @@ struct SettingsView: View {
         case .spaces:
             if let store {
                 SpacesPage(store: store, spaceActions: spaceActions, ruleSpace: ruleSpace, navigation: navigation, perform: perform,
-                           placeCount: { [weak layoutManager] space in layoutManager?.placeCount(ofSpace: space.id) })
+                           placeCount: { [weak layoutManager] space in layoutManager?.placeCount(ofSpace: space.id) },
+                           runningSpaceMode: runningSpaceMode, unusedDesktops: unusedDesktops)
             } else {
                 Text("The spaces are not known yet.").foregroundColor(.secondary)
             }

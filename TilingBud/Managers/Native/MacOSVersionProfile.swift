@@ -139,6 +139,9 @@ nonisolated struct MacOSVersionProfile: Equatable {
     /// Whether switches start with the Dock swipe: then a window on another space is focused after its space is shown
     var switchesBySwipeFirst: Bool { spaceSwitchOrder.first == .dockSwipe }
 
+    /// Whether a window goes to another Mission Control space by a visible drag first, as macOS refuses the direct move
+    var movesWindowsByDragFirst: Bool { moveStrategyOrder.first == .dragDuringSwitch }
+
     /// Used for every version no range covers, including future ones. Follows the newest known
     /// version (27.3), which needs the swipe payload. The swipe switches in a short moment on 27.0.1 (26A434, SIP on),
     /// focusing a window slides the full 0.45 s, so it comes first. From 27.3 an app cannot show the permission dialog

@@ -15,6 +15,8 @@ struct AppConfig: Equatable {
     var applyRulesAtLaunch = true
     /// The first space of a display that goes away gets a stand-in on the main display until the display returns
     var standInFirstSpaces = false
+    /// The Mission Control spaces or workspaces of TilingBud's own (`spaces`); takes effect at the next start
+    var spaces = SpaceMode.native
     var innerGap = 8.0
     var outerGap: EdgeGaps = 8
     /// The pointer goes along when the focus moves to another display (`[tiling] mouse_follows_focus`)
@@ -215,7 +217,9 @@ struct AppConfig: Equatable {
     /// kept in the file and listed in Settings
     func unusedSpaceEntries(spaces: [Space]) -> [SpaceEntry] {
         let current = Set(spaces.compactMap(\.stableID))
-        return spaceEntries.filter { !current.contains($0.id) }
+        // The entries of the other space mode wait for it
+        let workspaces = self.spaces == .virtual
+        return spaceEntries.filter { !current.contains($0.id) && WorkspaceStore.isStableID($0.id) == workspaces }
     }
 
     /// The shortcuts that switch to a space by its number or its name, for the shortcut shown in a space's label
@@ -258,7 +262,7 @@ struct AppConfig: Equatable {
 
     /// Keys of the tables this type reads. An empty set means the table takes any key.
     static let schema: [String: Set<String>] = [
-        "": ["apply_rules_at_launch", "stand_in_first_spaces"],
+        "": ["apply_rules_at_launch", "stand_in_first_spaces", "spaces"],
         "tiling": ["inner_gap", "outer_gap", "mouse_follows_focus", "focus_follows_mouse", "layout", "split_ratio",
                    "new_window_placement", "float_position", "tile_position", "auto_balance", "drag_keeps_place", "split_width_multiplier", "layout_cycle", "ratio_steps", "main_position", "main_ratio", "main_count",
                    "scroll_width", "scroll_widths", "scroll_heights", "scroll_reveal", "scroll_swipe_fingers", "scroll_modifier",
@@ -328,6 +332,14 @@ struct AppConfig: Equatable {
                 config.standInFirstSpaces = value
             } else {
                 issues.append(ConfigIssue(line: entry.line, message: "stand_in_first_spaces must be true or false"))
+            }
+        }
+
+        if let entry = root?.entry("spaces") {
+            if let mode = entry.value.stringValue.flatMap(SpaceMode.init(rawValue:)) {
+                config.spaces = mode
+            } else {
+                issues.append(ConfigIssue(line: entry.line, message: "spaces must be \"native\" or \"virtual\""))
             }
         }
 

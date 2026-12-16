@@ -52,6 +52,9 @@ nonisolated enum DiagnosticCode: String, CaseIterable {
     case moveProcessAssignment = "move.process-assignment"
     /// Frames set through Accessibility and read back
     case tilingAXFrames = "tiling.ax-frames"
+    /// Workspaces of TilingBud's own (`spaces = "virtual"`): switched, created and moved between by parking windows at
+    /// the edge of their display through Accessibility
+    case spacesVirtual = "spaces.virtual"
     /// `SLSProcessAssignToAllSpaces` / `SLSProcessAssignToSpace` per application
     case propertiesProcessAssignment = "properties.process-assignment"
     /// Overlay windows ordered next to their windows (public API)
@@ -109,4 +112,6 @@ nonisolated enum DiagnosticCode: String, CaseIterable {
     /// reachable with SIP partly off) can change its level; `SLSSetWindowLevel` from TilingBud returns success
     /// without effect, and raising it again after every focus change broke the focus (27.0.1, 2026-10-01)
     case alwaysOnTopForeignWindow = "always-on-top.foreign-window"
+    /// On all spaces with workspaces of TilingBud's own: every window belongs to one workspace
+    case allSpacesVirtual = "all-spaces.virtual"
 }

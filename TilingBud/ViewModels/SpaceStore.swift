@@ -219,7 +219,8 @@ final class SpaceStore: ObservableObject {
     /// A read sometimes leaves out many windows that are still open, for one read (seen on 27.0.1: the menu bar lost
     /// some 15 icons for 150 ms). Windows of the published snapshot that the window server still has keep their
     /// place for `vanishGrace`; a read after it drops them if they are still missing, unless it still leaves out more
-    /// than half of all windows.
+    /// than half of all windows. A kept window is shown when its space is shown now and waits on another space when its
+    /// space is not: a read after a switch can leave out the windows of the space it shows.
     // macos-behavior: window-list-misses-windows
     private func keepingVanishedWindows(_ latest: SpaceSnapshot) -> SpaceSnapshot {
         let listed = Set(latest.windows.map(\.id))
@@ -244,8 +245,15 @@ final class SpaceStore: ObservableObject {
                 await self?.refresh()
             }
         }
+        let shownSpaces = Set(latest.spaces.filter(\.isVisible).map(\.id))
         var result = latest
-        result.windows += kept
+        result.windows += kept.map { window in
+            switch window.state {
+            case .otherSpace where shownSpaces.contains(window.space): return window.withState(.shown)
+            case .shown where !shownSpaces.contains(window.space) && !window.isSticky: return window.withState(.otherSpace)
+            default: return window
+            }
+        }
         return result
     }
 

@@ -84,6 +84,23 @@ final class SpaceStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot.windows.map(\.id).sorted(), [5, 6, 7, 8], "three of four missing: no picture of the desktop")
     }
 
+    /// After a switch to a workspace, a read left out its windows: kept as they were before, waiting on another space,
+    /// they left the layout of the space now shown and joined it again in another order
+    func testAWindowKeptAfterASwitchIsShownWithItsSpace() async {
+        let manager = ScriptedManager()
+        manager.next = SpaceSnapshot(spaces: [aSpace(id: 1, focus: true), aSpace(id: 2)],
+                                     windows: [aWindow(id: 5, space: 1, focus: true), aWindow(id: 6, space: 2).withState(.otherSpace)])
+        let store = SpaceStore(manager: manager, now: { 0 }, windowExists: { _ in true })
+        store.vanishGrace = .seconds(60)
+        await store.refresh()
+
+        // Space 2 is shown now; the read leaves out window 6
+        manager.next = SpaceSnapshot(spaces: [aSpace(id: 1), aSpace(id: 2, focus: true)],
+                                     windows: [aWindow(id: 5, space: 1).withState(.otherSpace)])
+        await store.refresh()
+        XCTAssertEqual(store.snapshot.windows.first { $0.id == 6 }?.state, .shown)
+    }
+
     func testFirstRefreshPublishesAndEndsLoading() async {
         let manager = ScriptedManager()
         manager.next = SpaceSnapshot(spaces: [aSpace(id: 1, focus: true)], windows: [aWindow(id: 5, space: 1, focus: true)])

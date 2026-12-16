@@ -578,6 +578,21 @@ final class ControlBarControllerTests: XCTestCase {
         XCTAssertEqual(controller.barCount, 0)
     }
 
+    /// With workspaces every bar is on the one space a display shows: the bar of a hidden workspace lay over the shown
+    /// one's, which seemed to list no windows
+    func testWorkspacesKeepOnlyTheBarOfTheShownOneAndPutNoBarOnASpace() {
+        let controller = makeController()
+        controller.spacesSlide = false
+        let states = [1: SpaceBarState(mode: .stacked)]
+        let lists = arranged([1, 2])
+        let windows = [window(1, focus: true), window(2)]
+        controller.update(snapshot: snapshot([space(1)], windows: windows), states: states, lists: lists)
+        XCTAssertEqual(bars.count, 1)
+        XCTAssertTrue(moved.isEmpty, "a workspace is no Mission Control space to put the bar on")
+        controller.update(snapshot: snapshot([space(1, visible: false), space(2)], windows: windows), states: states, lists: lists)
+        XCTAssertTrue(bars[0].isClosed, "the hidden workspace's bar goes")
+    }
+
     func testAToggleShowsTheBarUntilShowChanges() {
         let controller = makeController()
         let states = [1: SpaceBarState(mode: .bsp)]

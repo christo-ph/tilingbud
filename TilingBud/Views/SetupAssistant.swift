@@ -25,8 +25,10 @@ final class SetupAssistantModel: ObservableObject {
     }
 
     @Published var page: Page = .welcome
+    /// The groups offered here, in the order of their pages
+    let groups: [RecommendedSettings.Group]
     /// The groups chosen one by one; all of them are on until the user turns one off, but the opt-in ones
-    @Published var chosen: Set<RecommendedSettings.Group> = RecommendedSettings.recommended
+    @Published var chosen: Set<RecommendedSettings.Group>
     /// What was written, for the last page
     @Published private(set) var applied: Set<RecommendedSettings.Group> = []
     /// The control bar as chosen on its page
@@ -38,16 +40,22 @@ final class SetupAssistantModel: ObservableObject {
     /// Writes the chosen groups (into the configuration file in the app)
     private let write: (Set<RecommendedSettings.Group>, RecommendedSettings.Context) -> Void
 
-    init(requirements: RequirementsModel,
+    /// - Parameter workspacesRecommended: Offers the space mode: workspaces are recommended here and not in use yet
+    init(requirements: RequirementsModel, workspacesRecommended: Bool = false,
          context: @escaping () -> RecommendedSettings.Context,
          write: @escaping (Set<RecommendedSettings.Group>, RecommendedSettings.Context) -> Void) {
+        groups = RecommendedSettings.offered(workspacesRecommended: workspacesRecommended)
+        chosen = RecommendedSettings.recommended(among: groups)
         self.requirements = requirements
         readContext = context
         self.write = write
     }
 
     /// The pages in order, the groups one by one only after "Choose One by One"
-    static let order: [Page] = [.welcome, .permissions, .recommended] + RecommendedSettings.Group.allCases.map { .group($0) } + [.done]
+    var order: [Page] { [.welcome, .permissions, .recommended] + groups.map { .group($0) } + [.done] }
+
+    /// Whether the written settings take effect only when TilingBud starts again (the space mode)
+    var needsRestart: Bool { applied.contains(.spaces) }
 
     /// The dots at the bottom: welcome, permissions, the recommended settings (with their steps), done
     var progress: (index: Int, count: Int) {
@@ -60,23 +68,23 @@ final class SetupAssistantModel: ObservableObject {
     }
 
     func next() {
-        guard let index = Self.order.firstIndex(of: page), index + 1 < Self.order.count else { return }
-        if page == .group(RecommendedSettings.Group.allCases.last!) {
+        guard let index = order.firstIndex(of: page), index + 1 < order.count else { return }
+        if page == groups.last.map({ .group($0) }) {
             apply(chosen)
             page = .done
             return
         }
-        page = Self.order[index + 1]
+        page = order[index + 1]
     }
 
     func back() {
-        guard let index = Self.order.firstIndex(of: page), index > 0 else { return }
-        page = Self.order[index - 1]
+        guard let index = order.firstIndex(of: page), index > 0 else { return }
+        page = order[index - 1]
     }
 
     func useRecommended() {
         controlBarChoice = RecommendedSettings.ControlBarChoice()
-        apply(RecommendedSettings.recommended)
+        apply(RecommendedSettings.recommended(among: groups))
         page = .done
     }
 
@@ -86,7 +94,7 @@ final class SetupAssistantModel: ObservableObject {
     }
 
     func chooseOneByOne() {
-        page = .group(RecommendedSettings.Group.allCases.first!)
+        page = groups.first.map { .group($0) } ?? .done
     }
 
     /// What the recommended settings would change here, for the previews and the shortcuts page
@@ -265,7 +273,7 @@ private struct RecommendedPage: View {
                     .multilineTextAlignment(.center)
             }
             VStack(alignment: .leading, spacing: 12) {
-                ForEach(RecommendedSettings.Group.allCases.filter { !$0.isOptIn }, id: \.self) { group in
+                ForEach(model.groups.filter { !$0.isOptIn }, id: \.self) { group in
                     HStack(spacing: 14) {
                         Image(systemName: group.symbol)
                             .font(.title3)
@@ -300,6 +308,14 @@ private struct GroupPage: View {
             picture
         } content: {
             VStack(spacing: 10) {
+                if group == .spaces {
+                    Label("Recommended on this Mac", systemImage: "star.fill")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                }
                 if group == .controlBar {
                     ControlBarChoiceControls(choice: $model.controlBarChoice)
                 } else {
@@ -321,6 +337,10 @@ private struct GroupPage: View {
 
     @ViewBuilder private var picture: some View {
         switch group {
+        case .spaces:
+            SpaceModePicture(mode: .virtual)
+                .scaleEffect(1.6)
+                .frame(width: 160, height: 72)
         case .keyboard:
             KeyboardPreview(config: { var keyboard = KeyboardConfig(); keyboard.capsLockControlEscape = true; return keyboard }())
                 .allowsHitTesting(false)
@@ -421,6 +441,10 @@ private struct DonePage: View {
                  : "TilingBud arranges your windows, with the recommended settings you chose.")
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
+            if applied.contains(.spaces) {
+                Label("TilingBud starts again when you click Done, with its workspaces.", systemImage: "arrow.clockwise")
+                    .foregroundColor(.secondary)
+            }
             VStack(alignment: .leading, spacing: 14) {
                 tip("menubar.rectangle", "Your spaces are in the menu bar", "Click a space to go there, or press ⌃ and its number.")
                 tip("sidebar.left", "The control bar is at the screen's edge", "It shows the space's layout and its windows; click to change them.")
@@ -591,6 +615,7 @@ extension RequirementStatus {
 extension RecommendedSettings.Group {
     var symbol: String {
         switch self {
+        case .spaces: return "rectangle.3.group"
         case .keyboard: return "capslock"
         case .mouse: return "cursorarrow.motionlines"
         case .shortcuts: return "keyboard"
@@ -603,6 +628,7 @@ extension RecommendedSettings.Group {
 
     var title: LocalizedStringKey {
         switch self {
+        case .spaces: return "Instant spaces, without Mission Control"
         case .keyboard: return "Caps Lock becomes Control"
         case .mouse: return "Move windows from anywhere"
         case .shortcuts: return "Shortcuts on the left Option key"
@@ -616,6 +642,7 @@ extension RecommendedSettings.Group {
     /// One line for the overview
     var summary: LocalizedStringKey {
         switch self {
+        case .spaces: return "Workspaces of TilingBud's own switch instantly; recommended on this macOS."
         case .keyboard: return "Held it is Control, tapped alone it is Escape."
         case .mouse: return "Hold ⌥ and drag inside a window to move it."
         case .shortcuts: return "Focus with ⌥ H J K L, spaces with ⌃ 1 to 6 and F1 to F4."
@@ -629,6 +656,7 @@ extension RecommendedSettings.Group {
     /// The sentences under the picture on the group's own page
     var explanation: LocalizedStringKey {
         switch self {
+        case .spaces: return "On this macOS a window reaches another Mission Control space only by a visible drag. TilingBud's workspaces switch instantly and keep your spaces' names, layouts and rules. Afterwards, remove the other spaces in Mission Control."
         case .keyboard: return "Caps Lock is the left Control key, and Escape when you tap it alone. Escape becomes Caps Lock. It works in every app."
         case .mouse: return "Hold Option and drag anywhere inside a window to move it, not only at its title bar. Where you let go, the layout decides."
         case .shortcuts: return "Focus, swap and resize with the left Option key, so the right one still types special characters. Keys in use stay as they are."
@@ -642,6 +670,7 @@ extension RecommendedSettings.Group {
     /// The switch on the group's page
     var choice: LocalizedStringKey {
         switch self {
+        case .spaces: return "Use TilingBud workspaces"
         case .keyboard: return "Use Caps Lock as Control and Escape"
         case .mouse: return "Move windows with ⌥ held"
         case .shortcuts: return "Add the recommended shortcuts"
@@ -689,7 +718,9 @@ final class SetupAssistantController {
             return
         }
         let configuration = ConfigStore.shared
-        let model = SetupAssistantModel(requirements: requirements, context: {
+        let model = SetupAssistantModel(requirements: requirements,
+                                        workspacesRecommended: SpaceMode.recommended() == .virtual && configuration.config.spaces == .native,
+                                        context: {
             RecommendedSettings.Context(spaceSwitchFingers: TrackpadGestures.spaceSwitchFingers,
                                         displayCount: NSScreen.screens.count,
                                         shortcuts: configuration.config.shortcuts,
@@ -702,6 +733,8 @@ final class SetupAssistantController {
         let view = SetupAssistantView(model: model, permissions: requirements.permissions) { [weak self, weak model] in
             if model?.page == .done { self?.finish() }
             self?.close()
+            // The space mode applies from the next start
+            if model?.page == .done, model?.needsRestart == true { PermissionGuidePanel.reopenTilingBud() }
         }
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.styleMask = [.titled, .closable, .fullSizeContentView]

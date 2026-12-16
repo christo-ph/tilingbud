@@ -4980,6 +4980,16 @@
         }
       }
     },
+    "Hidden windows wait at the lower edge of their display; a thin strip stays in view" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verborgene Fenster warten am unteren Rand ihres Bildschirms; ein schmaler Streifen bleibt sichtbar"
+          }
+        }
+      }
+    },
     "Hide" : {
       "localizations" : {
         "de" : {
@@ -5488,6 +5498,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Das Update installieren"
+          }
+        }
+      }
+    },
+    "Instant spaces, without Mission Control" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spaces sofort, ohne Mission Control"
           }
         }
       }
@@ -6562,6 +6582,16 @@
         }
       }
     },
+    "Mission Control spaces" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mission-Control-Spaces"
+          }
+        }
+      }
+    },
     "Mission Control still shows your spaces" : {
       "localizations" : {
         "de" : {
@@ -7122,6 +7152,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fenster von Hand verschieben"
+          }
+        }
+      }
+    },
+    "Moving a window to another space works as far as macOS allows it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Fenster in einen anderen Space verschieben geht, so weit macOS es zulässt"
           }
         }
       }
@@ -7802,6 +7842,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Auf der Pille des aktuellen Space, nach ihren Symbolen"
+          }
+        }
+      }
+    },
+    "On this macOS a window reaches another Mission Control space only by a visible drag. TilingBud's workspaces switch instantly and keep your spaces' names, layouts and rules. Afterwards, remove the other spaces in Mission Control." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem macOS kommt ein Fenster nur durch sichtbares Ziehen in einen anderen Mission-Control-Space. Die Workspaces von TilingBud wechseln sofort und übernehmen Namen, Layouts und Regeln deiner Spaces. Entferne danach die übrigen Spaces in Mission Control."
           }
         }
       }
@@ -8537,6 +8587,26 @@
         }
       }
     },
+    "Recommended on this Mac" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem Mac empfohlen"
+          }
+        }
+      }
+    },
+    "Recommended on this Mac: this macOS moves a window to another Mission Control space only by a visible drag." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem Mac empfohlen: Dieses macOS verschiebt ein Fenster in einen anderen Mission-Control-Space nur durch sichtbares Ziehen."
+          }
+        }
+      }
+    },
     "Recommended settings to start with. Each one can be changed later in Settings." : {
       "localizations" : {
         "de" : {
@@ -8733,6 +8803,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Variante entfernen"
+          }
+        }
+      }
+    },
+    "Remove all but the one each display shows in Mission Control; each window goes into the workspace of its space." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Entferne in Mission Control alle bis auf den, den jeder Bildschirm zeigt; jedes Fenster kommt in den Workspace seines Space."
           }
         }
       }
@@ -9073,6 +9153,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Dock neu starten"
+          }
+        }
+      }
+    },
+    "Restart TilingBud" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TilingBud neu starten"
           }
         }
       }
@@ -10310,6 +10400,16 @@
         }
       }
     },
+    "Space Mode" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Space-Modus"
+          }
+        }
+      }
+    },
     "Space Removed" : {
       "localizations" : {
         "de" : {
@@ -11106,6 +11206,26 @@
         }
       }
     },
+    "Switching is instant" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Wechsel geht sofort"
+          }
+        }
+      }
+    },
+    "Switching slides as in macOS" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Wechsel gleitet wie in macOS"
+          }
+        }
+      }
+    },
     "Switching to a full-screen space is not supported" : {
       "localizations" : {
         "de" : {
@@ -11182,6 +11302,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wieder herausgenommen"
+          }
+        }
+      }
+    },
+    "Takes effect when TilingBud starts again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gilt, sobald TilingBud neu startet."
           }
         }
       }
@@ -11618,6 +11748,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Die Spaces jedes Bildschirms, wie Mission Control sie zeigt. Benenne sie, wähle Layout und Bildschirm, füge welche hinzu oder entferne sie."
+          }
+        }
+      }
+    },
+    "The spaces of macOS: Mission Control, swiping between desktops" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Spaces von macOS: Mission Control, Wischen zwischen Schreibtischen"
           }
         }
       }
@@ -12132,12 +12272,42 @@
         }
       }
     },
+    "TilingBud starts again when you click Done, with its workspaces." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TilingBud startet neu, wenn du auf Fertig klickst, mit seinen Workspaces."
+          }
+        }
+      }
+    },
+    "TilingBud workspaces" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TilingBud-Workspaces"
+          }
+        }
+      }
+    },
     "TilingBud's own use" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Verbrauch von TilingBud"
+          }
+        }
+      }
+    },
+    "TilingBud's own, on the one space each display shows" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die eigenen von TilingBud, auf dem einen Space, den jeder Bildschirm zeigt"
           }
         }
       }
@@ -12485,6 +12655,16 @@
         }
       }
     },
+    "Unused Mission Control spaces on %@: %lld" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ungenutzte Mission-Control-Spaces auf %1$@: %2$lld"
+          }
+        }
+      }
+    },
     "Update" : {
       "localizations" : {
         "de" : {
@@ -12605,6 +12785,16 @@
         }
       }
     },
+    "Use TilingBud workspaces" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TilingBud-Workspaces nutzen"
+          }
+        }
+      }
+    },
     "Use for this space" : {
       "localizations" : {
         "de" : {
@@ -12661,6 +12851,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Videoanrufe, die Kamera, ein Player und die Bildvorschau schweben über den angeordneten Fenstern. Mit mehreren Bildschirmen bekommen die ersten Spaces eines Bildschirms Platzhalter, solange er fehlt."
+          }
+        }
+      }
+    },
+    "Virtual spaces" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Virtuelle Spaces"
           }
         }
       }
@@ -13381,6 +13581,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ohne das Symbol öffnest du die Einstellungen, indem du TilingBud erneut öffnest (Spotlight, Finder), mit einem Tastenkürzel für „Einstellungen öffnen“ oder mit tilingbud settings im Terminal."
+          }
+        }
+      }
+    },
+    "Workspaces" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Workspaces"
+          }
+        }
+      }
+    },
+    "Workspaces of TilingBud's own switch instantly; recommended on this macOS." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eigene Workspaces von TilingBud wechseln sofort; auf diesem macOS empfohlen."
           }
         }
       }
@@ -15951,6 +16171,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "space muss eine positive Zahl oder ein Space-Name sein"
+          }
+        }
+      }
+    },
+    "spaces must be \"native\" or \"virtual\"" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "spaces muss \"native\" oder \"virtual\" sein"
           }
         }
       }

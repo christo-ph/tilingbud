@@ -133,7 +133,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         configuration.savedLayouts = { [layoutStore] in layoutStore.layouts }
         layoutStore.start()
         configuration.start()
-        let manager = NativeManager()
+        let manager = NativeManager(spaceMode: configuration.config.spaces, workspaceMemory: WorkspaceMemory())
         tilingManager = manager
 
         let store = SpaceStore(manager: tilingManager, readOwnWindows: { OwnWindows.read() }, windowExists: SystemWindowServer.windowExists)
@@ -301,7 +301,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Window borders follow the shared data and the configuration
-        let borders = BorderController(factory: WindowBorderOverlayFactory(), watchWindows: { ids in
+        let borders = BorderController(factory: WindowBorderOverlayFactory(movesToSpaces: tilingManager?.spaceMode != .virtual), watchWindows: { ids in
             ConnectionEventHub.shared.watchWindows(ids, api: .system)
         }, follower: .system)
         ConnectionEventHub.shared.setMoveHandler { windowID in BorderFollower.system.windowMoved(windowID) }
@@ -317,6 +317,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let missionControl = MissionControlMonitor { [weak self, weak borders] isOpen in
             borders?.isSuspended = isOpen
             self?.layoutManager?.isPaused = isOpen || self?.activityGate.isAway == true
+            self?.tilingManager?.missionControlIsOpen = isOpen
             self?.signals.report(SignalOccurrence(event: isOpen ? .missionControlEntered : .missionControlLeft))
             self?.focusFollowsMouse?.isPaused = isOpen
             guard !isOpen, let manager = self?.tilingManager else { return }
@@ -382,6 +383,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Launched while the screen is locked or the displays sleep: nothing is arranged until the Mac is back
         if activityGate.isAway { activityChanged() }
         rowSwipe = RowSwipe(layout: layout) { [weak native] status in native?.recordRowSwipe(status) }
+        rowSwipe?.switchWorkspace = { [weak self] step in self?.runShowingFailure(.focusSpace(step > 0 ? .next : .prev), from: "swipe") }
         ruleEngine?.spaceKeeping = { name, snapshot in
             snapshot.spaces.first { configuration.config.keptLayout(of: $0) == name }
         }
@@ -454,6 +456,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
            },
            area: { [weak native] space in native?.usableArea(ofSpace: space.id) })
         controlBar.config = { space in displays.config(forDisplay: space.displayIdentifier).controlBar }
+        controlBar.spacesSlide = tilingManager?.spaceMode != .virtual
         controlBar.focusMark = { space in
             let borders = displays.config(forDisplay: space.displayIdentifier).borders
             return ControlBarFocusMark(color: borders.focusedColor.colors.topLeft.nsColor.cgColor, borderWidth: borders.width)
@@ -828,6 +831,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 remove: { [weak manager = tilingManager] id in try await manager?.destroySpace(id: id) },
                 status: { [weak manager = tilingManager] in manager?.capabilities[.spaceManagement] ?? .unavailable(code: .backendUnsupported, advice: "Not reported") },
                 retry: { [weak manager = tilingManager] in manager?.retrySpaceEditing() }),
+            runningSpaceMode: tilingManager?.spaceMode ?? .native,
+            unusedDesktops: { [weak manager = tilingManager] in manager?.unusedDesktops ?? [:] },
             ruleSpace: { [weak self] rule in
                 guard let self, let target = rule.space,
                       case .success(let space)? = ruleEngine?.targetSpace(target, display: rule.display, in: store.snapshot) else { return nil }
@@ -878,7 +883,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         controlBarController?.refresh()
         pointerFollower.isEnabled = config.mouseFollowsFocus
         focusFollowsMouse?.mode = config.focusFollowsMouse
-        rowSwipe?.options = RowSwipe.Options(fingers: config.scrollSwipeFingers, modifier: config.scrollModifier)
+        rowSwipe?.options = RowSwipe.Options(fingers: config.scrollSwipeFingers, modifier: config.scrollModifier,
+                                             workspaceFingers: tilingManager?.spaceMode == .virtual ? TrackpadGestures.spaceSwitchFingers : [])
         tilingManager.pointerFollowsFocus = config.mouseFollowsFocus
         borderController?.redrawAll()
         render(store.snapshot)
@@ -914,9 +920,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Windows of `scroll` spaces parked at the screen edge are put in view before TilingBud quits
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let layoutManager, !layoutManager.framesInView().isEmpty else { return .terminateNow }
+        let rowsOutOfView = layoutManager.map { !$0.framesInView().isEmpty } ?? false
+        // Opening again, the next start takes over the parked windows from the workspaces' memory: they stay parked
+        let putsBackWorkspaces = tilingManager?.hasParkedWindows == true && !PermissionGuidePanel.isReopening
+        guard rowsOutOfView || putsBackWorkspaces else { return .terminateNow }
         Task {
-            await layoutManager.putInView()
+            // The windows of workspaces not shown first: a parked column of a row comes back to its place in the row
+            if putsBackWorkspaces { await tilingManager?.putWindowsBack() }
+            await layoutManager?.putInView()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

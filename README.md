@@ -17,6 +17,8 @@ Website and documentation: **[tilingbud.com](https://tilingbud.com)**
   so a space is left alone. Drag windows to rearrange them.
 - **Saved layouts**: keep a space's arrangement and bring its windows back to their places, also after a restart.
 - **Windows across spaces and displays**: move, focus and swap windows, switch spaces fast, keep spaces on their display.
+- **Mission Control spaces or workspaces**: the real spaces, or workspaces of TilingBud's own on one space per display,
+  which switch instantly; recommended from macOS 27.3 on, where macOS moves windows between spaces only by a drag.
 - **Rules**: per app or window, send it to a space, float it, keep it on all spaces.
 - **Shortcuts**: global key bindings for every command, modes like skhd, apps and shell lines; Caps Lock as Control and
   Escape.

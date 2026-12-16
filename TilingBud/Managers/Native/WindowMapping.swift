@@ -46,7 +46,9 @@ nonisolated enum WindowMapping {
     ///   - spaces: Known spaces
     ///   - spaceIDsForWindow: Space IDs the window server reports for a window ID
     ///   - frontmostPid: PID of the frontmost application
-    ///   - focusedWindowID: The frontmost app's focused window from Accessibility; nil takes its first on-screen window
+    ///   - focusedWindowID: The frontmost app's focused window from Accessibility; nil takes its first on-screen window.
+    ///     A focused window on a level that is not listed (a reminder floating above the others) leaves every listed
+    ///     window without the focus
     ///   - ownPid: PID of this app; its windows are excluded
     ///   - isHelperWindow: Whether a window, by its ID and level, is not a window of its own (sheet, panel, popover,
     ///     helper); asked last, for the windows that passed every other check
@@ -112,11 +114,17 @@ nonisolated enum WindowMapping {
                 isSticky: isSticky
             ))
         }
-        return withFocus(windows, frontmostPid: frontmostPid, focusedWindowID: focusedWindowID)
+        let focusOnUnlistedLevel = focusedWindowID.map { focused in
+            !windows.contains { $0.id == focused } && infos.contains { info in
+                info[kCGWindowNumber as String] as? Int == focused
+                    && (info[kCGWindowLayer as String] as? Int).map { !keepsLevel($0) } ?? false
+            }
+        } ?? false
+        return focusOnUnlistedLevel ? windows : withFocus(windows, frontmostPid: frontmostPid, focusedWindowID: focusedWindowID)
     }
 
     /// Marks the focused window among the kept ones: the app's focused window by Accessibility; when that is not one of
-    /// them (none read, or a sheet, panel or popover in front) the first on-screen window of the frontmost app, as the
+    /// them (none read, or a sheet or popover in front) the first on-screen window of the frontmost app, as the
     /// list is ordered front to back. The order alone was wrong for UTM: its key window stayed behind its virtual
     /// machine's window, which `stacked` then brought forward (26.6.2, 2026-09-29).
     // macos-behavior: app-picks-its-own-key-window

@@ -75,6 +75,7 @@ extension SettingsAnchor {
         case .notArranged: return "Floated Automatically"
         case .borders: return "Window Borders"
         case .focus: return "Focus"
+        case .spaceMode: return "Space Mode"
         case .unpluggedDisplay: return "When a Display Is Unplugged"
         case .rules: return "Your Rules"
         case .shortcuts: return "Switch to Space"
@@ -138,6 +139,8 @@ extension SettingsAnchor {
                     "Also draw a border around other windows"]
         case .focus:
             return ["Pointer follows the focus to another display", "Focus follows the mouse", "Move Window and Follow to"]
+        case .spaceMode:
+            return ["Mission Control spaces", "TilingBud workspaces", "Virtual spaces", "Workspaces", "Restart TilingBud"]
         case .unpluggedDisplay:
             return ["Stand in for the first space", "Display", "Monitor", "Unplug"]
         case .rules:

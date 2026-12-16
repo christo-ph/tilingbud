@@ -222,6 +222,9 @@ final class LayoutManager: ObservableObject {
     /// Placements in a row a window may deviate from before it floats: a minimum takes two refusals to learn, and one
     /// that changed in between a third
     static let deviationLimit = 4
+    /// Passes one arrangement may take while a window comes closer to its place with every placement: Word shrinks
+    /// by about 230 pt per placement after a zoom, from the display's width to a third of it in about 25
+    static let progressPassLimit = 40
 
 
     /// The mode of every space at the last pass, and the one it had before (`space --layout recent`)
@@ -1578,7 +1581,10 @@ final class LayoutManager: ObservableObject {
         let atPointer = pointer.map { point in
             layouts.values.flatMap(\.expected.keys).filter { currentFrame($0)?.insetBy(dx: -Self.resizeHandle, dy: -Self.resizeHandle).contains(point) == true }
         } ?? []
-        let candidates = [pressed, latest?.windows.first(where: \.hasFocus)?.id].compactMap { $0 } + atPointer.sorted()
+        // A window that left the screen while the button was held (a workspace switch parked it) was not dragged
+        let notShown = Set((latest?.windows ?? []).filter { $0.state != .shown }.map(\.id))
+        let candidates = ([pressed, latest?.windows.first(where: \.hasFocus)?.id].compactMap { $0 } + atPointer.sorted())
+            .filter { !notShown.contains($0) }
         let focused = candidates.first { id in
             guard let actual = currentFrame(id), let expected = layouts.values.lazy.compactMap({ $0.expected[id] }).first else { return false }
             return abs(actual.width - expected.width) > Self.tolerance || abs(actual.height - expected.height) > Self.tolerance
@@ -2338,8 +2344,12 @@ final class LayoutManager: ObservableObject {
         var settled = false
         /// Whether a drop was undone in this pass: its windows go back in the next pass if this one runs out
         var undone = false
-        // A window that took a larger size is asked once more; a corrective pass follows a learned minimum
-        for _ in 0..<3 {
+        // A window that took a larger size is asked once more; a corrective pass follows a learned minimum; a window that
+        // comes closer to its place with every placement is asked again while it does
+        var passes = 0
+        var passLimit = 3
+        while passes < passLimit {
+            passes += 1
             var solution: LayoutSolution
             switch mode {
             case .stacked:
@@ -2412,6 +2422,7 @@ final class LayoutManager: ObservableObject {
             }
             var learnedMinimum = false
             var askAgain = false
+            var progressed = false
             for (id, frame) in changed {
                 layout.expected[id] = frame
                 placedAt[id] = .now
@@ -2433,6 +2444,18 @@ final class LayoutManager: ObservableObject {
                     continue
                 }
                 Self.logger.info("space \(space.id, privacy: .public): window \(id, privacy: .public) asked for \(String(describing: frame), privacy: .public), took \(String(describing: actual), privacy: .public)")
+                // Closer to its place than at the last placement for the same request: the window gets there in steps
+                // (Word after a zoom), which is no resizing of its own
+                // macos-behavior: window-resizes-in-steps
+                if let last = layout.refusals[id], Self.isSame(last.asked, frame.size),
+                   Self.distance(actual.size, frame.size) < Self.distance(last.taken, frame.size) - Self.gridRounding {
+                    layout.deviations[id] = nil
+                    layout.refusals[id] = (asked: frame.size, taken: actual.size)
+                    layout.expected[id] = actual
+                    askAgain = true
+                    progressed = true
+                    continue
+                }
                 layout.deviations[id, default: 0] += 1
                 // Much larger than asked along an axis, twice in a row for the same request: the window has a minimum
                 // size there. A first refusal is asked again; a few points more is its content grid, no minimum
@@ -2474,6 +2497,7 @@ final class LayoutManager: ObservableObject {
                 layout.forget(id)
                 reports.append(LayoutReport(windowID: id, spaceID: space.id, reason: .keepsResizing))
             }
+            if progressed { passLimit = min(passLimit + 1, Self.progressPassLimit) }
             guard learnedMinimum || askAgain else {
                 settled = true
                 break
@@ -3076,6 +3100,11 @@ final class LayoutManager: ObservableObject {
     static func fits(_ actual: CGRect, asked: CGRect) -> Bool {
         abs(actual.minX - asked.minX) <= tolerance && abs(actual.minY - asked.minY) <= tolerance
             && abs(actual.width - asked.width) <= gridRounding && abs(actual.height - asked.height) <= gridRounding
+    }
+
+    /// How far a size is from another, along both axes
+    private static func distance(_ a: CGSize, _ b: CGSize) -> CGFloat {
+        abs(a.width - b.width) + abs(a.height - b.height)
     }
 
     private static func isSame(_ a: CGSize, _ b: CGSize) -> Bool {
