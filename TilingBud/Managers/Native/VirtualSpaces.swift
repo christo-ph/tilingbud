@@ -205,7 +205,7 @@ final class VirtualSpaces: SpaceProvider {
             .mapValues { $0.count - 1 }.filter { $0.value > 0 }
         if !restoredFromMemory {
             restoredFromMemory = true
-            store = memory.state.restored(for: own.map(Self.remembered))
+            store = memory.state.restored(for: own.map { Self.remembered($0) })
         }
         store.takeOver(displays.map { display in
             let onDisplay = desktops.filter { $0.displayIdentifier == display.identifier }
