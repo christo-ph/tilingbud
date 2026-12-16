@@ -5,7 +5,8 @@
 //
 //  Opt in (TEST_RUNNER_TILINGBUD_LIVE_FOCUS=1): focuses a window on another space, checks the
 //  space switched, the app is in front and the frame did not change, then focuses the window
-//  that had focus before. Touches the real desktop for about two seconds.
+//  that had focus before. Touches the real desktop for about two seconds, and adds a desktop for the test
+//  when the display has only one.
 //
 
 import XCTest
@@ -21,48 +22,51 @@ final class LiveFocusTests: XCTestCase {
         let manager = NativeManager()
         try XCTSkipIf(manager.capabilities[.focus]?.isAvailable != true, "focus unavailable")
 
-        var before = try await manager.querySnapshot()
-        let visibleIDs = Set(before.spaces.filter(\.isVisible).map(\.id))
-        let original = try XCTUnwrap(before.windows.first(where: \.hasFocus), "no focused window to return to")
-        // A desktop without windows on other spaces (a fresh VM): `just live` starts Activity Monitor and Font Book, and
-        // the one without focus is moved to another space of the same display first
-        if !before.windows.contains(where: { !$0.isSticky && !visibleIDs.contains($0.space) && $0.pid != original.pid }),
-           let shown = before.spaces.first(where: { $0.id == original.space }),
-           let otherSpace = before.spaces.first(where: { $0.display == shown.display && !$0.isVisible }),
-           let started = before.windows.first(where: { ["Activity Monitor", "Font Book"].contains($0.app) && $0.pid != original.pid }) {
-            try await manager.moveWindow(id: started.id, toSpace: otherSpace.id)
-            try await Task.sleep(for: .milliseconds(800))
-            before = try await manager.querySnapshot()
+        // One desktop per display (TilingBud's workspaces): a second one is added for the test
+        try await LiveDesktops.withSecondDesktop {
+            var before = try await manager.querySnapshot()
+            let visibleIDs = Set(before.spaces.filter(\.isVisible).map(\.id))
+            let original = try XCTUnwrap(before.windows.first(where: \.hasFocus), "no focused window to return to")
+            // A desktop without windows on other spaces (a fresh VM): `just live` starts Activity Monitor and Font
+            // Book, and the one without focus is moved to another space of the same display first
+            if !before.windows.contains(where: { !$0.isSticky && !visibleIDs.contains($0.space) && $0.pid != original.pid }),
+               let shown = before.spaces.first(where: { $0.id == original.space }),
+               let otherSpace = before.spaces.first(where: { $0.display == shown.display && !$0.isVisible }),
+               let started = before.windows.first(where: { ["Activity Monitor", "Font Book"].contains($0.app) && $0.pid != original.pid }) {
+                try await manager.moveWindow(id: started.id, toSpace: otherSpace.id)
+                try await Task.sleep(for: .milliseconds(800))
+                before = try await manager.querySnapshot()
+            }
+            // The largest window on another space: a small one can be a panel that does not bring its app forward
+            // (a panel of 400 × 146 pt failed a full run)
+            let target = try XCTUnwrap(
+                before.windows.filter { !$0.isSticky && !visibleIDs.contains($0.space) && $0.pid != original.pid && !$0.isMinimized }
+                    .max { $0.frame.w * $0.frame.h < $1.frame.w * $1.frame.h },
+                "no window on another space")
+            let originalSpace = original.space
+
+            var report = "focus window \(target.id) (\(target.app)) on space \(target.space) from space \(originalSpace); "
+            try await manager.focusWindow(id: target.id)
+            try await Task.sleep(for: .milliseconds(1200))
+            let during = try await manager.querySnapshot()
+            let targetShown = during.spaces.contains { $0.id == target.space && $0.isVisible }
+            let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let frameAfter = during.windows.first(where: { $0.id == target.id })?.frame
+            report += "space switched: \(targetShown); app in front: \(frontPid == pid_t(target.pid)); "
+            report += "frame unchanged: \(frameAfter.map { $0.x == target.frame.x && $0.y == target.frame.y && $0.w == target.frame.w && $0.h == target.frame.h } ?? false); "
+
+            // Back to where the user was
+            try await manager.focusWindow(id: original.id)
+            try await Task.sleep(for: .milliseconds(1200))
+            let after = try await manager.querySnapshot()
+            let originalShown = after.spaces.contains { $0.id == originalSpace && $0.isVisible }
+            report += "returned: \(originalShown && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(original.pid))"
+            try LiveReport.write(report, to: "/tmp/tilingbud_focus_live.txt")
+            XCTAssertTrue(report.contains("space switched: true"), report)
+            XCTAssertTrue(report.contains("app in front: true"), report)
+            XCTAssertTrue(report.contains("frame unchanged: true"), report)
+            XCTAssertTrue(report.contains("returned: true"), report)
         }
-        // The largest window on another space: a small one can be a panel that does not bring its app forward (a
-        // panel of 400 × 146 pt failed a full run)
-        let target = try XCTUnwrap(
-            before.windows.filter { !$0.isSticky && !visibleIDs.contains($0.space) && $0.pid != original.pid && !$0.isMinimized }
-                .max { $0.frame.w * $0.frame.h < $1.frame.w * $1.frame.h },
-            "no window on another space")
-        let originalSpace = original.space
-
-        var report = "focus window \(target.id) (\(target.app)) on space \(target.space) from space \(originalSpace); "
-        try await manager.focusWindow(id: target.id)
-        try await Task.sleep(for: .milliseconds(1200))
-        let during = try await manager.querySnapshot()
-        let targetShown = during.spaces.contains { $0.id == target.space && $0.isVisible }
-        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let frameAfter = during.windows.first(where: { $0.id == target.id })?.frame
-        report += "space switched: \(targetShown); app in front: \(frontPid == pid_t(target.pid)); "
-        report += "frame unchanged: \(frameAfter.map { $0.x == target.frame.x && $0.y == target.frame.y && $0.w == target.frame.w && $0.h == target.frame.h } ?? false); "
-
-        // Back to where the user was
-        try await manager.focusWindow(id: original.id)
-        try await Task.sleep(for: .milliseconds(1200))
-        let after = try await manager.querySnapshot()
-        let originalShown = after.spaces.contains { $0.id == originalSpace && $0.isVisible }
-        report += "returned: \(originalShown && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid_t(original.pid))"
-        try LiveReport.write(report, to: "/tmp/tilingbud_focus_live.txt")
-        XCTAssertTrue(report.contains("space switched: true"), report)
-        XCTAssertTrue(report.contains("app in front: true"), report)
-        XCTAssertTrue(report.contains("frame unchanged: true"), report)
-        XCTAssertTrue(report.contains("returned: true"), report)
     }
 }
 
