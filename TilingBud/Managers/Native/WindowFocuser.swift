@@ -42,6 +42,9 @@ nonisolated protocol WindowFocusing {
     /// window above the others (`focus_follows_mouse = "autofocus"`)
     /// - Returns: False when the calls for it are missing
     func focusWithoutRaise(windowID: Int, pid: Int) -> Bool
+    /// Puts a window in front of its app's other windows without activating the app or raising it above other apps'
+    /// windows: the app opens links, files and new tabs into it
+    func raiseWithinItsApp(windowID: Int, pid: Int)
 }
 
 nonisolated extension WindowFocusing {
@@ -98,6 +101,12 @@ nonisolated struct SystemWindowFocuser: WindowFocusing {
         if request.onOtherSpace {
             restoreOriginSpace(request, getPSN: getPSN)
         }
+    }
+
+    func raiseWithinItsApp(windowID: Int, pid: Int) {
+        // An app that is not active orders the window only among its own windows (`raise-after-front`)
+        guard let element = AXWindowAccess.element(forWindowID: windowID, pid: pid, api: api) else { return }
+        AXWindowAccess.raise(element)
     }
 
     func focusWithoutRaise(windowID: Int, pid: Int) -> Bool {

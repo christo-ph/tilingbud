@@ -221,7 +221,9 @@ internal class NativeManager: TilingManagerProtocol {
                 displayEdges: displayEdges ?? { ScreenGeometry.edges(forDisplayIdentifier: $0) },
                 desktopWindow: { SystemSpaceSwitchDriver.desktopWindow(ofDisplay: $0, in: source) },
                 isMouseDown: { NSEvent.pressedMouseButtons & 1 != 0 },
-                pressTarget: { [api] focusedPid in Self.pressTarget(askingApp: focusedPid, api: api) })
+                pressTarget: { [api] focusedPid in Self.pressTarget(askingApp: focusedPid, api: api) },
+                // macos-behavior: on-screen-list-front-to-back
+                windowsFrontToBack: { source.onScreenWindowInfos().compactMap { $0[kCGWindowNumber as String] as? Int } })
         }
         spaces.host = self
         NativeCapabilities.logStatus(capabilities, api: api, profile: versionProfile)
