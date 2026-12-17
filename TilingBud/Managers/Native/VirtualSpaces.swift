@@ -205,7 +205,7 @@ final class VirtualSpaces: SpaceProvider {
             .mapValues { $0.count - 1 }.filter { $0.value > 0 }
         if !restoredFromMemory {
             restoredFromMemory = true
-            store = memory.state.restored(for: own.map(Self.remembered))
+            store = memory.state.restored(for: own.map { Self.remembered($0) })
         }
         store.takeOver(displays.map { display in
             let onDisplay = desktops.filter { $0.displayIdentifier == display.identifier }
@@ -532,10 +532,20 @@ final class VirtualSpaces: SpaceProvider {
             ?? lastWindow(onSpace: spaceID).map { (id: $0.windowID, pid: $0.pid) }
             ?? windows.first { store.workspace(ofWindow: $0.id) == workspace && $0.state == .shown }.map { (id: $0.id, pid: $0.pid) }
         let focusedBefore = windows.first(where: \.hasFocus)?.id
+        // The switch shown in advance ends once the focus is given, and with a listing read anew: a read before the focus
+        // still finds it in the workspace left, and between two empty workspaces nothing moves that would make the
+        // snapshot read before the switch stale; the menu bar and control bar showed the workspace left for a moment
+        var announced = false
+        defer {
+            if announced {
+                host?.snapshotChanged()
+                onSpaceSwitchEnded?()
+            }
+        }
         if store.show(workspace, among: displays) != nil {
             focusLeftBehind = focusedBefore
             onSpaceSwitchStarting?(spaceID, focusTarget?.id)
-            defer { onSpaceSwitchEnded?() }
+            announced = true
             await matchFrames(checkingReparks: false)
         } else if window == nil, displays.first(where: { $0.identifier == display })?.hasFocus == true,
                   !coveredDisplays.contains(display) {

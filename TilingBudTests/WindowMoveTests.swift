@@ -720,48 +720,51 @@ final class WindowMoveLiveTests: XCTestCase {
     /// Moves a window of the app to a neighboring space and back with each single-window strategy, writes the report
     /// and fails when the profile's first mechanism did not move the window (skips without a window to move when asked)
     private func moveWithEachStrategy(pid: Int, appName: String, report path: String, skipWithoutWindow: Bool = false) async throws {
-        var lines = ["Accessibility for the test host: \(AXIsProcessTrusted()); profile's first mechanism: \(firstMechanism.rawValue)"]
-        var moved: [WindowMoveStrategyKind: Bool] = [:]
+        // One desktop per display (TilingBud's workspaces): a second one is added for the move
+        try await LiveDesktops.withSecondDesktop {
+            var lines = ["Accessibility for the test host: \(AXIsProcessTrusted()); profile's first mechanism: \(firstMechanism.rawValue)"]
+            var moved: [WindowMoveStrategyKind: Bool] = [:]
 
-        for kind in WindowMoveStrategyKind.singleWindowKinds {
-            let manager = NativeManager(moveStrategies: [liveStrategy(kind)])
-            let snapshot = try await manager.querySnapshot()
-            let candidates = snapshot.windows.filter { $0.pid == pid && !$0.isMinimized && !$0.isSticky }
-            // A window on the desktop shown first: the drag grabs it there
-            let shown = Set(snapshot.spaces.filter(\.isVisible).map(\.id))
-            guard let window = candidates.first(where: { shown.contains($0.space) }) ?? candidates.first,
-                  let origin = snapshot.spaces.first(where: { $0.id == window.space }),
-                  let target = snapshot.spaces.first(where: {
-                      $0.display == origin.display && $0.type != .fullscreen && abs($0.index - origin.index) == 1
-                  }) else {
-                lines.append("\(kind.rawValue): no \(appName) window with a neighboring space found")
-                continue
-            }
-            guard manager.capabilities[.windowMove]?.isAvailable == true else {
-                lines.append("\(kind.rawValue): unavailable (\(manager.capabilities[.windowMove]?.summary ?? "-"))")
-                continue
+            for kind in WindowMoveStrategyKind.singleWindowKinds {
+                let manager = NativeManager(moveStrategies: [liveStrategy(kind)])
+                let snapshot = try await manager.querySnapshot()
+                let candidates = snapshot.windows.filter { $0.pid == pid && !$0.isMinimized && !$0.isSticky }
+                // A window on the desktop shown first: the drag grabs it there
+                let shown = Set(snapshot.spaces.filter(\.isVisible).map(\.id))
+                guard let window = candidates.first(where: { shown.contains($0.space) }) ?? candidates.first,
+                      let origin = snapshot.spaces.first(where: { $0.id == window.space }),
+                      let target = snapshot.spaces.first(where: {
+                          $0.display == origin.display && $0.type != .fullscreen && abs($0.index - origin.index) == 1
+                      }) else {
+                    lines.append("\(kind.rawValue): no \(appName) window with a neighboring space found")
+                    continue
+                }
+                guard manager.capabilities[.windowMove]?.isAvailable == true else {
+                    lines.append("\(kind.rawValue): unavailable (\(manager.capabilities[.windowMove]?.summary ?? "-"))")
+                    continue
+                }
+
+                var result: String
+                do {
+                    try await manager.moveWindow(id: window.id, toSpace: target.id)
+                    moved[kind] = true
+                    result = "\(appName) window \(window.id) moved \(origin.id) -> \(target.id)"
+                    try await manager.moveWindow(id: window.id, toSpace: origin.id)
+                    result += ", back"
+                } catch {
+                    moved[kind] = moved[kind] ?? false
+                    result = "failed: \(error.localizedDescription)"
+                }
+                lines.append("\(kind.rawValue): \(result); status: \(manager.capabilities[.windowMove]?.summary ?? "-")")
+                try await Task.sleep(for: .milliseconds(500))
             }
 
-            var result: String
-            do {
-                try await manager.moveWindow(id: window.id, toSpace: target.id)
-                moved[kind] = true
-                result = "\(appName) window \(window.id) moved \(origin.id) -> \(target.id)"
-                try await manager.moveWindow(id: window.id, toSpace: origin.id)
-                result += ", back"
-            } catch {
-                moved[kind] = moved[kind] ?? false
-                result = "failed: \(error.localizedDescription)"
-            }
-            lines.append("\(kind.rawValue): \(result); status: \(manager.capabilities[.windowMove]?.summary ?? "-")")
-            try await Task.sleep(for: .milliseconds(500))
+            let report = lines.joined(separator: "\n")
+            try LiveReport.write(report, to: path)
+            try XCTSkipIf(skipWithoutWindow && moved.isEmpty, "no \(appName) window to move:\n\(report)")
+            XCTAssertEqual(moved[firstMechanism], true,
+                           "the profile's first mechanism, \(firstMechanism.rawValue), did not move the \(appName) window:\n\(report)")
         }
-
-        let report = lines.joined(separator: "\n")
-        try LiveReport.write(report, to: path)
-        try XCTSkipIf(skipWithoutWindow && moved.isEmpty, "no \(appName) window to move:\n\(report)")
-        XCTAssertEqual(moved[firstMechanism], true,
-                       "the profile's first mechanism, \(firstMechanism.rawValue), did not move the \(appName) window:\n\(report)")
     }
 
     private func liveStrategy(_ kind: WindowMoveStrategyKind) -> WindowMoveStrategy {

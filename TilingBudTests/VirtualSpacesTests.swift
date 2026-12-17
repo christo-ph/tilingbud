@@ -56,7 +56,8 @@ private final class FakeHost: SpaceHost {
         return (presented.listed.map(\.space), presented.windows)
     }
 
-    func snapshotChanged() {}
+    private(set) var snapshotChanges = 0
+    func snapshotChanged() { snapshotChanges += 1 }
 
     func place(_ frames: [Int: CGRect]) async {
         placed.append(frames)
@@ -339,6 +340,33 @@ final class VirtualSpacesTests: XCTestCase {
         host.read()
         await letTheListingMatchFrames()
         XCTAssertTrue(host.read().listed.contains { $0.space.id == side && $0.space.isVisible }, "its workspace comes back")
+    }
+
+    /// Switching to an empty workspace marked it, then the workspace left, then it again: the switch shown in advance
+    /// ended before the desktop had the focus, and a read in between still found the focus in the workspace left
+    func testASwitchShownInAdvanceEndsOnceTheFocusIsGiven() async throws {
+        make()
+        host.read()
+        let empty = try await spaces.createSpace(onDisplay: 1)
+        var focusedWhenEnded: [Int]?
+        spaces.onSpaceSwitchEnded = { [focuser] in focusedWhenEnded = focuser?.focused }
+        try await spaces.switchToSpace(index: index(of: empty))
+        XCTAssertEqual(focusedWhenEnded?.last, 99, "the desktop had the focus when the switch shown ended")
+    }
+
+    /// Switching between two empty workspaces showed the one left again for a moment: nothing moved, and the read after
+    /// the switch got the snapshot from before it
+    func testASwitchBetweenEmptyWorkspacesMarksTheSnapshotStaleBeforeItEnds() async throws {
+        make()
+        host.read()
+        let first = try await spaces.createSpace(onDisplay: 1)
+        let second = try await spaces.createSpace(onDisplay: 1)
+        try await spaces.switchToSpace(index: index(of: first))
+        var changesWhenEnded: Int?
+        spaces.onSpaceSwitchEnded = { [host] in changesWhenEnded = host?.snapshotChanges }
+        let changesBefore = host.snapshotChanges
+        try await spaces.switchToSpace(index: index(of: second))
+        XCTAssertGreaterThan(changesWhenEnded ?? 0, changesBefore + 1, "the listing is read anew after the switch, not only before it")
     }
 
     /// Switching to an empty workspace brought the workspace with Finder's windows up: the switch focused the desktop,
