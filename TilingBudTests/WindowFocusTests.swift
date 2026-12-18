@@ -65,6 +65,7 @@ private final class RecordingFocuser: WindowFocusing {
         requests.append(request)
         onFocus(request)
     }
+    func raiseWithinItsApp(windowID: Int, pid: Int) {}
 }
 
 /// Switches spaces by "swiping", which shows space 4 of the source.

@@ -163,11 +163,13 @@ final class VirtualSpaces: SpaceProvider {
     /// What a press of the left mouse button reached a moment ago, asking the app with the given pid when something
     /// without a Dock icon covers it; nil without a press or when it cannot be told
     private let pressTarget: (Int) -> PressTarget?
+    /// The IDs of the windows on screen, front to back; the listing is not in that order
+    private let windowsFrontToBack: () -> [Int]
 
     init(focuser: WindowFocusing, focusHistory: SpaceFocusHistory, permissions: PermissionMonitor,
          memory: WorkspaceMemory, displayEdges: @escaping (String) -> DisplayEdges?,
          desktopWindow: @escaping (String) -> (id: Int, pid: Int)?, isMouseDown: @escaping () -> Bool = { false },
-         pressTarget: @escaping (Int) -> PressTarget? = { _ in nil }) {
+         pressTarget: @escaping (Int) -> PressTarget? = { _ in nil }, windowsFrontToBack: @escaping () -> [Int] = { [] }) {
         self.focuser = focuser
         self.focusHistory = focusHistory
         self.permissions = permissions
@@ -176,6 +178,7 @@ final class VirtualSpaces: SpaceProvider {
         self.desktopWindow = desktopWindow
         self.isMouseDown = isMouseDown
         self.pressTarget = pressTarget
+        self.windowsFrontToBack = windowsFrontToBack
     }
 
     // MARK: - Listing
@@ -465,8 +468,33 @@ final class VirtualSpaces: SpaceProvider {
         let placed = ContinuousClock.now
         for id in Array(back.keys) + Array(frames.keys) { placedAt[id] = placed }
         if !back.isEmpty { await host?.place(back) }
-        if !frames.isEmpty { await host?.place(frames) }
+        if !frames.isEmpty {
+            await host?.place(frames)
+            putShownWindowsInFrontOfParkedOnes()
+        }
         host?.snapshotChanged()
+    }
+
+    /// An app opens a link, a file or a new tab into its front window, and a window keeps its place among its app's
+    /// windows when it is parked: each app whose front window is parked gets its front window of a shown workspace in
+    /// front of it, among its own windows only
+    // macos-behavior: app-opens-into-front-window
+    private func putShownWindowsInFrontOfParkedOnes() {
+        // Per app, whether its front window is parked; a parked window is on screen with its strip
+        let byID = Dictionary(windows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var frontIsParked: [Int: Bool] = [:]
+        for window in windowsFrontToBack().compactMap({ byID[$0] }) where !window.isSticky && window.state == .shown {
+            guard let workspace = store.workspace(ofWindow: window.id) else { continue }
+            let parked = !store.isShown(workspace, among: displays)
+            guard let appFrontIsParked = frontIsParked[window.pid] else {
+                frontIsParked[window.pid] = parked
+                continue
+            }
+            if appFrontIsParked && !parked {
+                focuser.raiseWithinItsApp(windowID: window.id, pid: window.pid)
+                frontIsParked[window.pid] = false
+            }
+        }
     }
 
     /// Runs changes one after the other: each reads the frames the one before left

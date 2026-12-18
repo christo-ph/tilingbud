@@ -21,8 +21,8 @@ private func edges(_ display: String) -> DisplayEdges? {
     }
 }
 
-private func window(_ id: Int, space: Int, x: Double = 100, app: String = "Notes") -> Window {
-    Window(id: id, pid: id * 10, app: app, title: "Window \(id)", space: space,
+private func window(_ id: Int, space: Int, x: Double = 100, app: String = "Notes", pid: Int? = nil) -> Window {
+    Window(id: id, pid: pid ?? id * 10, app: app, title: "Window \(id)", space: space,
            frame: Window.WindowFrame(x: x, y: 100, w: 400, h: 300), hasFocus: false, state: .shown, isSticky: false)
 }
 
@@ -77,7 +77,9 @@ private final class FakeHost: SpaceHost {
 
 private final class Focuser: WindowFocusing {
     private(set) var focused: [Int] = []
+    private(set) var raisedWithinTheirApp: [Int] = []
     func focus(_ request: FocusRequest) throws { focused.append(request.windowID) }
+    func raiseWithinItsApp(windowID: Int, pid: Int) { raisedWithinTheirApp.append(windowID) }
 }
 
 @MainActor
@@ -103,13 +105,16 @@ final class VirtualSpacesTests: XCTestCase {
         focusHistory = SpaceFocusHistory()
         spaces = VirtualSpaces(focuser: focuser, focusHistory: focusHistory, permissions: granted, memory: memory ?? WorkspaceMemory(file: nil),
                                displayEdges: edges, desktopWindow: { $0 == "MAIN" ? (id: 99, pid: 990) : nil },
-                               pressTarget: { [unowned self] _ in self.press })
+                               pressTarget: { [unowned self] _ in self.press },
+                               windowsFrontToBack: { [unowned self] in self.frontToBack ?? self.host.windows.map(\.id) })
         spaces.host = host
         host.spaces = spaces
     }
 
     /// What the left mouse button went down on a moment ago
     private var press: PressTarget?
+    /// The windows on screen front to back, when not in the listing's order
+    private var frontToBack: [Int]?
 
     /// Lets the frame matching that a listing started run
     private func letTheListingMatchFrames() async {
@@ -231,6 +236,25 @@ final class VirtualSpacesTests: XCTestCase {
         try await spaces.switchToSpace(index: index(of: first))
         XCTAssertEqual(host.placed[before...].map { $0.keys.sorted() }, [[12], [10]], "the window that comes back first, then the one that goes")
         XCTAssertEqual(focuser.focused.last, 12, "the window last active there")
+    }
+
+    /// A link clicked in another app opened in a Safari window parked in another workspace: the window last in front of
+    /// its app stays its front window when a switch parks it
+    func testASwitchPutsEachAppsWindowInTheShownWorkspaceInFrontOfItsParkedOnes() async throws {
+        make()
+        host.windows = host.windows.map { $0.id == 10 ? window(10, space: 1, pid: 100) : $0 } + [window(14, space: 1, x: 700, pid: 100)]
+        focusHistory.record(host.read().windows.map { $0.id == 12 ? $0.withFocus(true) : $0 })
+        let other = try await spaces.createSpace(onDisplay: 1)
+        _ = try await spaces.move(windowIDs: [14], toSpace: other, follow: false)
+        try await spaces.switchToSpace(index: index(of: other))
+        XCTAssertEqual(focuser.raisedWithinTheirApp, [14], "window 10, in front of its app, was parked")
+
+        // Window 14 is in front of its app now, then it is parked; the listing keeps its order
+        frontToBack = [14, 10, 12, 30, 11]
+        try await spaces.switchToSpace(index: index(of: first))
+        XCTAssertEqual(focuser.focused.last, 12, "the window last active there")
+        XCTAssertEqual(focuser.raisedWithinTheirApp, [14, 10], "the app's window here comes in front of the one parked")
+        XCTAssertFalse(focuser.raisedWithinTheirApp.contains(12), "an app with no window parked keeps its order")
     }
 
     func testAnEmptyWorkspaceGivesTheDisplaysDesktopTheFocus() async throws {
