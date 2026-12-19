@@ -5,7 +5,7 @@
 //
 //  What travels over the command socket, and the client side of it. Compiled into the app and into the
 //  `tilingbud` tool, so it uses Foundation only. One request line and one reply line per connection:
-//  request `{"args": ["window", "--space", "3"], "protocol": 1}`, reply `{"ok": true, "data": ..., "message": "..."}` or
+//  request `{"args": ["window", "--space", "3"], "protocol": 2}` (with `"access": "ai"` from the MCP server), reply `{"ok": true, "data": ..., "message": "..."}` or
 //  `{"ok": false, "code": "usage" | "failed" | "outdated", "error": "..."}`.
 //
 //  The tool is a thin wrapper that understands no command, so it keeps working across app versions. Only a change of
@@ -23,8 +23,9 @@ nonisolated enum CommandWire {
     /// The request that keeps its connection open and gets one JSON line per event (`tilingbud subscribe`)
     static let subscribeDomain = "subscribe"
 
-    /// The wire format this build speaks; raised only for a change an older tool or app cannot handle
-    static let protocolVersion = 1
+    /// The wire format this build speaks; raised only for a change an older tool or app cannot handle. 2: requests of
+    /// AI apps carry `access`, which an app of protocol 1 would ignore and run what it must refuse.
+    static let protocolVersion = 2
     /// The oldest tool the app still answers
     static let oldestSupportedProtocol = 1
 
@@ -34,13 +35,61 @@ nonisolated enum CommandWire {
         return "/tmp/tilingbud_\(NSUserName()).socket"
     }
 
+    /// A command string whose words cannot be read
+    enum WordsError: LocalizedError, Equatable {
+        case unclosedQuote(Character, in: String)
+
+        var errorDescription: String? {
+            switch self {
+            case .unclosedQuote(let quote, let text): return "missing closing \(quote) in \"\(text)\""
+            }
+        }
+    }
+
+    /// Splits a command string into words like a shell: single and double quotes group, nothing is expanded. The app
+    /// reads shortcut values this way, and the MCP server the commands an AI app sends.
+    static func words(of text: String) throws -> [String] {
+        var words: [String] = []
+        var current = ""
+        var inWord = false
+        var quote: Character?
+        for character in text {
+            if let open = quote {
+                if character == open { quote = nil } else { current.append(character) }
+            } else if character == "\"" || character == "'" {
+                quote = character
+                inWord = true
+            } else if character.isWhitespace {
+                if inWord { words.append(current) }
+                current = ""
+                inWord = false
+            } else {
+                current.append(character)
+                inWord = true
+            }
+        }
+        if let open = quote { throw WordsError.unclosedQuote(open, in: text) }
+        if inWord { words.append(current) }
+        return words
+    }
+
     struct Request: Codable, Equatable {
         let args: [String]
         /// The sender's `protocolVersion`; missing in the first tools, which spoke version 1
         var `protocol`: Int? = CommandWire.protocolVersion
+        /// Set by the MCP server: the request comes from an AI app; missing for the command line
+        var access: Access?
 
         /// The protocol the request was sent with
         var protocolVersion: Int { self.protocol ?? 1 }
+    }
+
+    /// Who sent a request through the MCP server, and through which tool
+    enum Access: String, Codable {
+        /// `query`, `help` and `run`
+        case ai
+        /// `run_destructive`: the AI app asked the user before
+        case aiDestructive = "ai-destructive"
     }
 
     enum FailureCode: String {
@@ -95,6 +144,8 @@ nonisolated enum CommandWire {
         case foreignSocket(path: String)
         case connectionFailed(String)
         case badReply
+        /// The app did not answer within the time the client waits
+        case timedOut
 
         var errorDescription: String? {
             switch self {
@@ -102,6 +153,7 @@ nonisolated enum CommandWire {
             case .foreignSocket(let path): return "\(path) is not a socket owned by you; not connecting to it"
             case .connectionFailed(let reason): return "cannot talk to TilingBud: \(reason)"
             case .badReply: return "TilingBud sent a reply that could not be read"
+            case .timedOut: return "TilingBud did not answer in time; the command may still finish"
             }
         }
     }
@@ -133,11 +185,15 @@ nonisolated enum CommandWire {
         return first
     }
 
-    /// Sends one request to the server at `path` and waits for its reply.
-    static func send(_ request: Request, to path: String) throws -> Reply {
+    /// Sends one request to the server at `path` and waits for its reply, without limit unless a timeout is given.
+    static func send(_ request: Request, to path: String, timeout: Duration? = nil) throws -> Reply {
         let socket = try connect(sending: request, to: path)
         defer { close(socket) }
-        guard let reply = UnixSocket.readLine(from: socket, limit: Int.max) else { throw ClientError.connectionFailed("no reply") }
+        if let timeout { UnixSocket.setReceiveTimeout(timeout, on: socket) }
+        guard let reply = UnixSocket.readLine(from: socket, limit: Int.max) else {
+            if timeout != nil, errno == EAGAIN { throw ClientError.timedOut }
+            throw ClientError.connectionFailed("no reply")
+        }
         return try Reply.decode(reply)
     }
 
@@ -192,6 +248,13 @@ nonisolated enum UnixSocket {
             throw CommandWire.ClientError.connectionFailed(String(cString: strerror(reason)))
         }
         return socket
+    }
+
+    /// Lets a read on the socket fail with `EAGAIN` once nothing arrived for the given time
+    static func setReceiveTimeout(_ timeout: Duration, on socket: Int32) {
+        let (seconds, attoseconds) = timeout.components
+        var value = timeval(tv_sec: Int(seconds), tv_usec: Int32(attoseconds / 1_000_000_000_000))
+        setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &value, socklen_t(MemoryLayout<timeval>.size))
     }
 
     static func writeAll(_ data: Data, to socket: Int32) -> Bool {

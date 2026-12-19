@@ -445,28 +445,11 @@ nonisolated enum CommandParser {
 
     /// Splits a command string into words like a shell: single and double quotes group, nothing is expanded.
     static func tokenize(_ text: String) throws -> [String] {
-        var tokens: [String] = []
-        var current = ""
-        var inToken = false
-        var quote: Character?
-        for character in text {
-            if let open = quote {
-                if character == open { quote = nil } else { current.append(character) }
-            } else if character == "\"" || character == "'" {
-                quote = character
-                inToken = true
-            } else if character.isWhitespace {
-                if inToken { tokens.append(current) }
-                current = ""
-                inToken = false
-            } else {
-                current.append(character)
-                inToken = true
-            }
+        do {
+            return try CommandWire.words(of: text)
+        } catch let error as CommandWire.WordsError {
+            throw CommandError.usage(error.localizedDescription)
         }
-        if let open = quote { throw CommandError.usage("missing closing \(open) in \"\(text)\"") }
-        if inToken { tokens.append(current) }
-        return tokens
     }
 
     /// The words after the domain, read from the front

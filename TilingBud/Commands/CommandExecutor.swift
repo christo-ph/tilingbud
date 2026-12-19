@@ -34,6 +34,8 @@ struct CommandFailure: LocalizedTextError, Equatable {
 @MainActor
 struct CommandExecutor {
     private static let logger = Logger(subsystem: "com.quantor.TilingBud", category: "layout")
+    /// Requests of AI apps: domain, flag and verdict only, never values (names, titles, typed text)
+    private static let aiLogger = Logger(subsystem: "com.quantor.TilingBud", category: "commands")
 
     /// How long a second `window --toggle float` on a window on all spaces counts as the answer to the first
     static let secondPressWindow: TimeInterval = 4
@@ -121,14 +123,37 @@ struct CommandExecutor {
         do {
             command = try CommandParser.parse(tokens: request.args)
         } catch {
+            if request.access != nil { Self.aiLogger.info("AI request: not understood") }
             return .failure(.usage, error.localizedDescription)
+        }
+        if let access = request.access, let refusal = aiRefusal(of: command, access: access) {
+            Self.aiLogger.info("AI request \(command.domainAndFlag, privacy: .public): \(refusal.verdict, privacy: .public)")
+            return .failure(.failed, refusal.message)
         }
         do {
             let result = try await perform(command)
+            if request.access != nil { Self.aiLogger.info("AI request \(command.domainAndFlag, privacy: .public): ran") }
             return .success(data: result.data, message: result.message)
         } catch {
+            if request.access != nil { Self.aiLogger.info("AI request \(command.domainAndFlag, privacy: .public): failed") }
             // The tool's output is the same on every system: English
             return .failure(.failed, error.englishDescription)
+        }
+    }
+
+    /// Why a command of an AI app does not run, in this order: AI apps are turned off, the command is never theirs, or
+    /// it is destructive and came through `run`; nil when it runs
+    private func aiRefusal(of command: Command, access: CommandWire.Access) -> (verdict: String, message: String)? {
+        guard config.config.mcp.enabled else {
+            return ("turned off", "AI apps are turned off: turn on AI apps in Settings > Command Line")
+        }
+        switch command.aiAccess {
+        case .refused(let name):
+            return ("refused", "AI apps cannot run `\(name)`")
+        case .destructive where access == .ai:
+            return ("destructive refused", "`\(command.domainAndFlag)` is destructive: ask the user, then use run_destructive")
+        case .destructive, .allowed:
+            return nil
         }
     }
 

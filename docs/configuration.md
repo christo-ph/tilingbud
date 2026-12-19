@@ -16,7 +16,7 @@ menus, messages about problems in the file) follows the language macOS uses for 
 General > Language & Region > Applications; it is English and German so far. The `tilingbud` command answers in
 English on every system.
 
-<!-- keys: apply_rules_at_launch; stand_in_first_spaces; spaces; tiling.inner_gap; tiling.outer_gap; tiling.mouse_follows_focus; tiling.focus_follows_mouse; tiling.layout; tiling.split_ratio; tiling.new_window_placement; tiling.float_position; tiling.tile_position; tiling.auto_balance; tiling.drag_keeps_place; tiling.split_width_multiplier; tiling.layout_cycle; tiling.ratio_steps; tiling.main_position; tiling.main_ratio; tiling.main_count; tiling.scroll_width; tiling.scroll_widths; tiling.scroll_heights; tiling.scroll_reveal; tiling.scroll_swipe_fingers; tiling.scroll_modifier; tiling.bsp_inner_gap; tiling.bsp_outer_gap; tiling.main_inner_gap; tiling.main_outer_gap; tiling.stacked_inner_gap; tiling.stacked_outer_gap; tiling.scroll_inner_gap; tiling.scroll_outer_gap; tiling.dock_zone; tiling.dock_size; control_bar.show; control_bar.size; control_bar.background_opacity; control_bar.border; control_bar.theme; control_bar.edge; control_bar.sections; control_bar.sections_center; control_bar.sections_end; control_bar.label; control_bar.label_block; control_bar.block_color; control_bar.actions; control_bar.replaces_stack_bar; control_bar.covered_floating; control_bar.all_spaces_windows; control_bar.icon_grouping; space.id; space.name; space.icon; space.layout; space.display; space.layout_preset; borders.enabled; borders.width; borders.radius; borders.focused_color; borders.unfocused_color; borders.order; borders.follow_without_events; menu_bar.show; menu_bar.show_icons; menu_bar.icon_grouping; menu_bar.highlight_active_icon; menu_bar.show_sticky_windows; menu_bar.compact_icons; menu_bar.show_window_title; menu_bar.title_width; menu_bar.hover_panel_width; menu_bar.left_margin; menu_bar.right_margin; menu_bar.label; menu_bar.displays; menu_bar.theme; menu_bar.segmented; menu_bar.label_block; menu_bar.block_color; menu_bar.auto_shrink; performance.title_update_interval; performance.poll_interval; keyboard.caps_lock_control_escape; keyboard.tap_ms; keyboard.shortcut_hints; keyboard.drag_windows; keyboard.drag_modifier; keyboard.right_drag; updates.check; updates.install; display_profile.* -->
+<!-- keys: apply_rules_at_launch; stand_in_first_spaces; spaces; tiling.inner_gap; tiling.outer_gap; tiling.mouse_follows_focus; tiling.focus_follows_mouse; tiling.layout; tiling.split_ratio; tiling.new_window_placement; tiling.float_position; tiling.tile_position; tiling.auto_balance; tiling.drag_keeps_place; tiling.split_width_multiplier; tiling.layout_cycle; tiling.ratio_steps; tiling.main_position; tiling.main_ratio; tiling.main_count; tiling.scroll_width; tiling.scroll_widths; tiling.scroll_heights; tiling.scroll_reveal; tiling.scroll_swipe_fingers; tiling.scroll_modifier; tiling.bsp_inner_gap; tiling.bsp_outer_gap; tiling.main_inner_gap; tiling.main_outer_gap; tiling.stacked_inner_gap; tiling.stacked_outer_gap; tiling.scroll_inner_gap; tiling.scroll_outer_gap; tiling.dock_zone; tiling.dock_size; control_bar.show; control_bar.size; control_bar.background_opacity; control_bar.border; control_bar.theme; control_bar.edge; control_bar.sections; control_bar.sections_center; control_bar.sections_end; control_bar.label; control_bar.label_block; control_bar.block_color; control_bar.actions; control_bar.replaces_stack_bar; control_bar.covered_floating; control_bar.all_spaces_windows; control_bar.icon_grouping; space.id; space.name; space.icon; space.layout; space.display; space.layout_preset; borders.enabled; borders.width; borders.radius; borders.focused_color; borders.unfocused_color; borders.order; borders.follow_without_events; menu_bar.show; menu_bar.show_icons; menu_bar.icon_grouping; menu_bar.highlight_active_icon; menu_bar.show_sticky_windows; menu_bar.compact_icons; menu_bar.show_window_title; menu_bar.title_width; menu_bar.hover_panel_width; menu_bar.left_margin; menu_bar.right_margin; menu_bar.label; menu_bar.displays; menu_bar.theme; menu_bar.segmented; menu_bar.label_block; menu_bar.block_color; menu_bar.auto_shrink; performance.title_update_interval; performance.poll_interval; keyboard.caps_lock_control_escape; keyboard.tap_ms; keyboard.shortcut_hints; keyboard.drag_windows; keyboard.drag_modifier; keyboard.right_drag; updates.check; updates.install; mcp.enabled; display_profile.* -->
 
 ## Reference
 
@@ -155,6 +155,17 @@ install = "ask"
 > [!NOTE]
 > Every update is checked against TilingBud's signing key and its Developer ID before it replaces the app; one that
 > fails is not installed. Builds from source never check.
+
+## AI apps
+
+```toml
+[mcp]
+enabled = false
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | AI apps that start `tilingbud mcp` (Claude Desktop, Claude Code and others) may read and arrange spaces and windows; while `false` they get a message to turn it on in Settings > Command Line. The command line and shortcuts do not depend on it. Applies at the next request. See [AI apps](cli.md#ai-apps) for what they can and cannot run |
 
 ## Keyboard
 

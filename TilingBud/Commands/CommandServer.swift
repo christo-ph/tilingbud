@@ -127,8 +127,7 @@ nonisolated final class CommandServer: @unchecked Sendable {
         }
         var noSignal: Int32 = 1
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
-        var timeout = timeval(tv_sec: Int(readTimeout), tv_usec: Int32((readTimeout - Double(Int(readTimeout))) * 1_000_000))
-        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        UnixSocket.setReceiveTimeout(.seconds(readTimeout), on: client)
 
         queue.async { [weak self] in self?.read(from: client) }
     }
