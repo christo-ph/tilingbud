@@ -56,7 +56,10 @@ struct CommandLineInstaller {
     static let homebrewFolders = ["/opt/homebrew", "/usr/local/Homebrew", "/usr/local/Caskroom"]
 
     /// The tool inside the running app
-    var toolURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/tilingbud")
+    /// The tool inside this copy of the app
+    static let ownTool = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/tilingbud")
+
+    var toolURL = ownTool
     /// Folders of the user's shell PATH, in order
     var pathFolders: [URL]
     /// Folders of the user's own, used when `/usr/local/bin` cannot be written and they are on the PATH

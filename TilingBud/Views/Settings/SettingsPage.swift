@@ -231,7 +231,7 @@ enum SettingsAnchor: String, CaseIterable {
     case controlBar, controlBarAppearance, controlBarSections, controlBarLabel, controlBarActions
     case borders, focus, unpluggedDisplay
     case rules
-    case shortcuts, shortcutHelp, keyboardReaders, signals, keyboardKeys, windowDrag, commandLine
+    case shortcuts, shortcutHelp, keyboardReaders, signals, keyboardKeys, windowDrag, commandLine, aiApps
     case permissions, features, displays, configurationFile, unusedSpaces, problems, backups, performance, ownUse
 
     var page: SettingsPage {
@@ -247,7 +247,7 @@ enum SettingsAnchor: String, CaseIterable {
         case .shortcuts, .shortcutHelp, .keyboardReaders: return .shortcuts
         case .signals: return .signals
         case .keyboardKeys, .windowDrag: return .keyboard
-        case .commandLine: return .commandLine
+        case .commandLine, .aiApps: return .commandLine
         case .displays: return .displays
         case .permissions, .features, .performance, .ownUse: return .features
         case .configurationFile, .unusedSpaces, .problems, .backups: return .configurationFile
@@ -296,6 +296,7 @@ enum SettingsAnchor: String, CaseIterable {
         .windowDrag: ["keyboard.drag_windows", "keyboard.drag_modifier", "keyboard.right_drag"],
         .updates: ["updates.check", "updates.install"],
         .shortcutHelp: ["keyboard.shortcut_hints"],
+        .aiApps: ["mcp.enabled"],
     ]
 
     /// Keys only written by TilingBud itself: the identifier of a `[[space]]` entry

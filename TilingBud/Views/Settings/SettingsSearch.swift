@@ -85,6 +85,7 @@ extension SettingsAnchor {
         case .shortcutHelp: return "Try It"
         case .keyboardReaders: return "Apps Reading the Keyboard First"
         case .commandLine: return "Command Line"
+        case .aiApps: return "AI Apps (MCP)"
         case .permissions: return "Permissions"
         case .features: return "Features"
         case .displays: return "Displays"
@@ -155,6 +156,7 @@ extension SettingsAnchor {
         case .shortcutHelp: return ["Try shortcuts", "Show what a shortcut does", "Recently Run"]
         case .keyboardReaders: return ["skhd"]
         case .commandLine: return ["tilingbud command", "Command server"]
+        case .aiApps: return ["MCP", "AI", "Claude", "Let AI apps control TilingBud", "Add to Claude Desktop", "Copy Configuration"]
         case .permissions: return []
         case .features: return ["Features", "Available", "Not available"]
         case .displays: return []

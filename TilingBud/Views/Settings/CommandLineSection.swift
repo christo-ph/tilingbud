@@ -18,6 +18,7 @@ struct CommandLinePage: View {
         Form {
             SettingsPageHeader(page: .commandLine)
             CommandLineSection(server: server)
+            AIAppsSection()
         }
         .formStyle(.grouped)
         .scrollsToSettingsAnchor(navigation)
