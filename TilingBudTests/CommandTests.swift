@@ -1472,8 +1472,9 @@ final class CommandDocumentationTests: XCTestCase {
             for (position, block) in text.components(separatedBy: "```").enumerated() where position % 2 == 1 {
                 for match in pattern.matches(in: block, range: NSRange(block.startIndex..., in: block)) {
                     let command = String(block[Range(match.range(at: 1), in: block)!]).trimmingCharacters(in: .whitespaces)
-                    // The server answers subscribe itself; it is no command
-                    if command.hasPrefix(CommandWire.subscribeDomain + " ") { continue }
+                    // The server answers subscribe itself and the tool `mcp`; neither is a command. `tilingbud -- …` is
+                    // the server name in another program's line (`claude mcp add tilingbud -- …`)
+                    if command.hasPrefix(CommandWire.subscribeDomain + " ") || command == "mcp" || command.hasPrefix("-- ") { continue }
                     XCTAssertNoThrow(try CommandParser.parse(command), "\(name): tilingbud \(command)")
                     checked += 1
                 }
@@ -1928,5 +1929,100 @@ final class CommandDisplayTests: XCTestCase {
         let narrowed = try await executor.perform(.queryDisplays(fields: ["index", "spaces"])).data
         XCTAssertEqual(try JSONSerialization.jsonObject(with: XCTUnwrap(narrowed)) as? [[String: AnyHashable]],
                        [["index": 1, "spaces": [1, 2, 3]], ["index": 2, "spaces": [4]]])
+    }
+}
+
+// MARK: - AI apps
+
+final class CommandAIAccessTests: XCTestCase {
+
+    func testCommandsThatTypeOrHandAnAppAFileAreNeverAnAIAppsAndDestructiveOnesNeedConfirmation() throws {
+        let access = { (text: String) in try CommandParser.parse(text).aiAccess }
+        XCTAssertEqual(try access("key --type rm -rf ~"), .refused("key --type"))
+        XCTAssertEqual(try access("key --send cmd+q"), .refused("key --send"))
+        XCTAssertEqual(try access("app --open Safari"), .allowed)
+        for opening in ["app --open Terminal --file ~/script.command", "app --open Safari --url https://example.com",
+                        "app --open Notes --args --reset"] {
+            XCTAssertEqual(try access(opening), .refused("app --open with --file, --url or --args"), opening)
+        }
+        XCTAssertEqual(try access("window --close --id 4711"), .destructive)
+        XCTAssertEqual(try access("space --destroy 3"), .destructive)
+        XCTAssertEqual(try access("rules --remove Mail"), .destructive)
+        XCTAssertEqual(try access("space --layout-save Coding --replace"), .destructive)
+        XCTAssertEqual(try access("space --layout-save Coding"), .allowed, "a new layout overwrites nothing")
+        XCTAssertEqual(try access("window --space 3 --id 4711"), .allowed)
+        XCTAssertEqual(try access("rules --add app=Mail space=2"), .allowed, "Settings can take a rule back")
+    }
+
+    func testTheLogShowsOnlyTheDomainAndFlagOfACommand() throws {
+        XCTAssertEqual(try CommandParser.parse("key --type secret words").domainAndFlag, "key --type")
+        XCTAssertEqual(try CommandParser.parse(#"space --focus "Finance and Taxes""#).domainAndFlag, "space --focus")
+    }
+}
+
+@MainActor
+final class CommandAIRequestTests: XCTestCase {
+
+    private var manager: CommandManager!
+    private var store: SpaceStore!
+    private var config: ConfigStore!
+    private var directory: URL!
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        manager = CommandManager()
+        manager.spaces = [space(11, index: 1, focus: true), space(12, index: 2)]
+        manager.windows = [window(4711, space: 11, focus: true)]
+        store = SpaceStore(manager: manager, windowExists: { _ in false })
+        await store.refresh()
+        config = ConfigStore(directory: directory)
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func turnAIApps(on: Bool) throws {
+        try "[mcp]\nenabled = \(on)\n".write(to: config.fileURL, atomically: true, encoding: .utf8)
+        config.reload()
+    }
+
+    private func reply(_ args: [String], access: CommandWire.Access?) async -> CommandWire.Reply {
+        await CommandExecutor(manager: manager, store: store, config: config)
+            .reply(to: CommandWire.Request(args: args, access: access))
+    }
+
+    func testWhileAIAppsAreOffTheyAreToldWhereToTurnThemOnAndTheCommandLineStillRuns() async throws {
+        try turnAIApps(on: false)
+        let off = await reply(["query", "--spaces"], access: .ai)
+        XCTAssertEqual(off, .failure(.failed, "AI apps are turned off: turn on AI apps in Settings > Command Line"))
+        let commandLine = await reply(["query", "--spaces"], access: nil)
+        XCTAssertTrue(commandLine.ok)
+        let firstTool = await CommandExecutor(manager: manager, store: store, config: config)
+            .reply(to: CommandWire.Request(args: ["window", "--close", "--id", "4711"], protocol: 1))
+        XCTAssertTrue(firstTool.ok, "a tool of protocol 1 sends no access and runs as the command line")
+    }
+
+    func testAnAIAppIsRefusedTypingAndClosesWindowsOnlyThroughRunDestructive() async throws {
+        try turnAIApps(on: true)
+        let typing = await reply(["key", "--type", "rm", "-rf", "~"], access: .ai)
+        XCTAssertEqual(typing, .failure(.failed, "AI apps cannot run `key --type`"))
+        let typingConfirmed = await reply(["key", "--type", "rm"], access: .aiDestructive)
+        XCTAssertFalse(typingConfirmed.ok, "run_destructive does not open what is refused")
+        let file = await reply(["app", "--open", "Terminal", "--file", "~/script.command"], access: .ai)
+        XCTAssertFalse(file.ok)
+
+        let close = await reply(["window", "--close", "--id", "4711"], access: .ai)
+        XCTAssertEqual(close, .failure(.failed, "`window --close` is destructive: ask the user, then use run_destructive"))
+        XCTAssertFalse(manager.calls.contains("close 4711"))
+        let confirmed = await reply(["window", "--close", "--id", "4711"], access: .aiDestructive)
+        XCTAssertTrue(confirmed.ok)
+        XCTAssertTrue(manager.calls.contains("close 4711"))
+
+        let move = await reply(["space", "--focus", "2"], access: .ai)
+        XCTAssertTrue(move.ok)
+        let missing = await reply(["space", "--focus", "12"], access: .ai)
+        XCTAssertEqual(missing, .failure(.failed, "space 12 does not exist (spaces: 2)"))
     }
 }

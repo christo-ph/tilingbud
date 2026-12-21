@@ -173,6 +173,9 @@ enum ConfigDefaults {
         # check = true                       # look for a new version at launch and once a day
         # install = "ask"                    # "ask" before downloading, or "automatic": download and install on quit
 
+        [mcp]
+        # enabled = false                    # AI apps (Claude and others) may read and arrange spaces and windows
+
         [performance]
         # title_update_interval = 2      # seconds: window titles that change all the time update at most this often
         # poll_interval = 5              # seconds: the window state is read again in case an event was missed

@@ -7,7 +7,8 @@
 //  reply. It interprets nothing itself; the app parses and executes (docs/cli.md).
 //  Exit status: 0 done, 1 the command failed, 2 the command was not understood, 3 the app was not reached or speaks
 //  a protocol this tool does not fit. `tilingbud --protocol` prints the tool's protocol without asking the app
-//  (TilingBud checks an installed tool with it).
+//  (TilingBud checks an installed tool with it). `tilingbud mcp` runs the MCP server for AI apps on standard input and
+//  output until the input ends (exit 0).
 //
 
 import Foundation
@@ -28,6 +29,27 @@ if given == ["--protocol"] {
     print(CommandWire.protocolVersion)
     exit(ExitStatus.done.rawValue)
 }
+if given == ["mcp"] {
+    // An AI app that quits closes the pipe: a reply written then must not end the tool
+    signal(SIGPIPE, SIG_IGN)
+    let path = CommandWire.socketPath()
+    let server = MCPServer(appVersion: appVersion()) { request in
+        try CommandWire.send(request, to: path, timeout: MCPServer.callTimeout)
+    }
+    server.serve(readLine: { readLine() }, write: { line in
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+    })
+    exit(ExitStatus.done.rawValue)
+}
+
+/// The version of the TilingBud this tool is part of (`Contents/Helpers/tilingbud` inside the app)
+func appVersion() -> String {
+    let tool = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+    let info = tool.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
+    let plist = NSDictionary(contentsOf: info)
+    return plist?["CFBundleShortVersionString"] as? String ?? "unknown"
+}
+
 // Without arguments the app lists its commands
 let arguments = given.isEmpty ? ["help"] : given
 

@@ -312,6 +312,10 @@ protocol it supports; an older tool gets exit status 3 and the message to update
 Tool…**. At launch TilingBud checks the `tilingbud` on your `PATH` and shows "Update the tilingbud command" in its
 welcome window when it no longer fits; a Homebrew installation is updated with `brew upgrade`.
 
+Protocol 2 marks the requests of AI apps (see [AI apps](#ai-apps)), which an app of protocol 1 would run without the
+limits that apply to them. A tool of protocol 2 therefore gets "newer than the running TilingBud; update TilingBud"
+from an app of protocol 1, and tools of protocol 1 keep working with an app of protocol 2.
+
 ## JSON
 
 Field names are fixed; indices are 1-based.
@@ -415,6 +419,54 @@ tilingbud subscribe space_changed | while read -r line; do
   echo "$line" | jq .space_index
 done
 ```
+
+## AI apps
+
+AI apps that start local MCP servers (Claude Desktop, Claude Code, Cursor and others) can read and arrange your spaces
+and windows with `tilingbud mcp`. It is an MCP server on standard input and output: each request it gets is one
+command sent to the running app, as from the command line. It is off until you turn it on.
+
+### Adding the server
+
+- **Claude Desktop**: Settings > Command Line > AI apps (MCP) > **Add to Claude Desktop**. TilingBud builds an
+  extension that starts the tool inside this copy of the app and opens it in Claude Desktop, which asks you to install
+  it. Moving TilingBud afterwards breaks it; add it again.
+- **Other AI apps**: **Copy Configuration** in the same place puts both forms on the clipboard, with the path of the
+  tool inside this copy (AI apps start servers without your shell's `PATH`):
+
+  ```json
+  {"mcpServers":{"tilingbud":{"command":"/Applications/TilingBud.app/Contents/Helpers/tilingbud","args":["mcp"]}}}
+  ```
+
+  ```sh
+  claude mcp add tilingbud -- '/Applications/TilingBud.app/Contents/Helpers/tilingbud' mcp
+  ```
+
+Both buttons also turn on `[mcp] enabled` (see the [configuration](configuration.md#ai-apps)). While it is off, every
+request of an AI app gets "AI apps are turned off: turn on AI apps in Settings > Command Line"; the command line and
+your shortcuts do not depend on it, and a change applies at the next request.
+
+### Tools
+
+| Tool | What it does |
+|---|---|
+| `query` | Reads spaces, windows, displays, capabilities, shortcuts, rules, signals or one window, as `tilingbud query` prints them; read only |
+| `help` | Lists the commands, or the flags of one domain; read only |
+| `run` | Runs one command, written as on the command line (`window --space 3 --id 4711`, quotes group words) |
+| `run_destructive` | Runs a destructive command; AI apps ask you before they use it |
+
+### What AI apps cannot do
+
+- Never: `key --send` and `key --type` (keys reach whatever app is in front, Terminal included), `app --open` with
+  `--file`, `--url` or `--args`, and `subscribe`. The reply says that AI apps cannot run it.
+- Only through `run_destructive`: `window --close`, `space --destroy`, `rules --remove` and
+  `space --layout-save … --replace`. Through `run` they are refused with a reply that names `run_destructive`.
+- Everything else runs as from the command line, including commands that change the configuration
+  (`rules --add`, `space --label`), which Settings can change back.
+
+The app decides this, not the tool, so no version of the tool can loosen it. An AI app reads what `tilingbud query`
+shows: app names, space names and, with Screen Recording, window titles. These go to the AI app's provider while you
+use it. Each request of an AI app is logged with its domain, flag and outcome, never with names, titles or text.
 
 ## Security
 

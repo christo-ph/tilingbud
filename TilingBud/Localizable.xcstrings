@@ -1551,6 +1551,26 @@
         }
       }
     },
+    "AI" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KI"
+          }
+        }
+      }
+    },
+    "AI Apps (MCP)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KI-Apps (MCP)"
+          }
+        }
+      }
+    },
     "Above the windows, which keep their room" : {
       "localizations" : {
         "de" : {
@@ -1777,6 +1797,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hinzufügen zu"
+          }
+        }
+      }
+    },
+    "Add to Claude Desktop" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zu Claude Desktop hinzufügen"
           }
         }
       }
@@ -3132,6 +3162,36 @@
         }
       }
     },
+    "Claude" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude"
+          }
+        }
+      }
+    },
+    "Claude Desktop" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude Desktop"
+          }
+        }
+      }
+    },
+    "Claude and other AI apps read and arrange your spaces and windows. They cannot type, open files or run shell commands. What they read, such as app names and window titles, goes to the AI app's provider." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Claude und andere KI-Apps lesen und ordnen deine Spaces und Fenster. Sie können nicht tippen, keine Dateien öffnen und keine Shell-Befehle ausführen. Was sie lesen, etwa App-Namen und Fenstertitel, geht an den Anbieter der KI-App."
+          }
+        }
+      }
+    },
     "Click \"+\" below the list." : {
       "localizations" : {
         "de" : {
@@ -3282,6 +3342,16 @@
         }
       }
     },
+    "Closing windows and removing spaces or rules need the AI app to ask you first. [What AI apps can do](https://tilingbud.com/reference/command-line/#ai-apps)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bevor eine KI-App Fenster schließt oder Spaces oder Regeln entfernt, muss sie dich fragen. [Was KI-Apps können](https://tilingbud.com/reference/command-line/#ai-apps)"
+          }
+        }
+      }
+    },
     "Color" : {
       "localizations" : {
         "de" : {
@@ -3422,12 +3492,32 @@
         }
       }
     },
+    "Copied" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopiert"
+          }
+        }
+      }
+    },
     "Copy Command" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Befehl kopieren"
+          }
+        }
+      }
+    },
+    "Copy Configuration" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Konfiguration kopieren"
           }
         }
       }
@@ -5998,6 +6088,16 @@
         }
       }
     },
+    "Let AI apps control TilingBud" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KI-Apps dürfen TilingBud steuern"
+          }
+        }
+      }
+    },
     "Let the Keys Reach the App" : {
       "localizations" : {
         "de" : {
@@ -6234,6 +6334,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unteres Fenster nach oben gezogen"
+          }
+        }
+      }
+    },
+    "MCP" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MCP"
           }
         }
       }
@@ -6718,6 +6828,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tastenkürzel übertragen"
+          }
+        }
+      }
+    },
+    "Move TilingBud to Applications first: macOS runs this copy from a temporary place that is gone after a restart." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bewege TilingBud zuerst in den Ordner „Programme“: macOS startet diese Kopie von einem vorübergehenden Ort, der nach einem Neustart weg ist."
           }
         }
       }
@@ -8193,6 +8313,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reihenfolge"
+          }
+        }
+      }
+    },
+    "Other AI apps (Claude Code, Cursor, …)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andere KI-Apps (Claude Code, Cursor …)"
           }
         }
       }
@@ -11432,6 +11562,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Der Bildschirm, zu dem dieser Space gehört. Solange er nicht verbunden ist, liegt der Space auf dem Hauptbildschirm; wird er wieder verbunden, bewegt TilingBud den Space über Mission Control zurück."
+          }
+        }
+      }
+    },
+    "The extension could not be built or opened: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Erweiterung konnte nicht erstellt oder geöffnet werden: %@"
           }
         }
       }
@@ -16959,6 +17099,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "unbekannter Schlüssel %@ in [keyboard]"
+          }
+        }
+      }
+    },
+    "unknown key %@ in [mcp]" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "unbekannter Schlüssel %@ in [mcp]"
           }
         }
       }

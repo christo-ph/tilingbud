@@ -82,6 +82,8 @@ struct AppConfig: Equatable {
     /// What Caps Lock and Escape do
     var keyboard = KeyboardConfig()
     var updates = UpdatesConfig()
+    /// Whether AI apps may control TilingBud (`tilingbud mcp`)
+    var mcp = MCPConfig()
     /// Seconds between publishes that only changed window titles
     var titleUpdateInterval = 2.0
     /// Seconds between the safety re-reads of the window state
@@ -276,6 +278,7 @@ struct AppConfig: Equatable {
         "control_bar": ControlBarConfig.keys,
         "keyboard": KeyboardConfig.keys,
         "updates": UpdatesConfig.keys,
+        "mcp": MCPConfig.keys,
         "performance": ["title_update_interval", "poll_interval"],
         // Every [[display_profile]]; its keys are checked by `DisplayProfile`
         "display_profile": []
@@ -632,6 +635,10 @@ struct AppConfig: Equatable {
         let parsedUpdates = UpdatesConfig.parse(document.table("updates"))
         config.updates = parsedUpdates.config
         issues.append(contentsOf: parsedUpdates.issues.filter { issue in !issues.contains(issue) })
+
+        let parsedMCP = MCPConfig.parse(document.table("mcp"))
+        config.mcp = parsedMCP.config
+        issues.append(contentsOf: parsedMCP.issues.filter { issue in !issues.contains(issue) })
 
         let parsedRules = WindowRuleParser.parse(document)
         config.rules = parsedRules.rules
